@@ -52,8 +52,8 @@ async fn two_clients_attach_and_survive_restart() {
     let mut daemon = Command::new(bin)
         .args(["pty", "daemon", "--id", "77", "--shell", "/bin/sh"])
         .env("BOLLOON_HOME", &home_str)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("spawn daemon");
 
@@ -62,7 +62,14 @@ async fn two_clients_attach_and_survive_restart() {
     let meta = home.join("rust/pty/77.json");
     let deadline = Instant::now() + Duration::from_secs(10);
     while !sock.exists() || !meta.exists() {
-        assert!(Instant::now() < deadline, "daemon 没起来");
+        if Instant::now() >= deadline {
+            let out = daemon.wait_with_output().ok();
+            panic!(
+                "daemon 没起来: stdout={:?} stderr={:?}",
+                out.as_ref().map(|o| String::from_utf8_lossy(&o.stdout).to_string()),
+                out.as_ref().map(|o| String::from_utf8_lossy(&o.stderr).to_string())
+            );
+        }
         std::thread::sleep(Duration::from_millis(100));
     }
 
