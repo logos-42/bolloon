@@ -902,7 +902,7 @@ impl ChatSession {
      * 取走即消费 (queue/steer 弹出; loop 在返回前**先排下一次**, 防止出错时死循环重排)。
      */
     pub fn next_scheduled(&mut self, now_ms: u128) -> Option<Scheduled> {
-        if self.busy == BusyMode::Interrupt {
+        if self.busy.is_paused() {
             return None;
         }
         let due_loop = self.loop_due(now_ms);
