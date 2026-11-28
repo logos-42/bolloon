@@ -2335,6 +2335,20 @@ async fn run_chat(channel: &str, resume: Option<&str>) -> anyhow::Result<()> {
                     continue;
                 }
                 tui::InputOutcome::Line(v) => (v.trim().to_string(), false),
+                tui::InputOutcome::Mouse(key) => {
+                    if let tui::select::Key::MousePress { x, y, button: 0 } = key {
+                        if let Some(lines) = chrome.fold_click(x, y) {
+                            // 展开时把详情打到历史区; 收起时只留状态行的计数
+                            if chrome.fold_tools.expanded() || chrome.fold_thought.expanded() {
+                                emit(&mut chrome, full, &lines);
+                            }
+                            if full {
+                                chrome.draw();
+                            }
+                        }
+                    }
+                    continue;
+                }
             }
         } else {
             let r = tui::ask_line_with("› ", &history, &prefill, false);
@@ -2726,6 +2740,12 @@ impl<'a> bolloon_agent::kernel_loop::LoopStrategy for CliStrategy<'a> {
                     let mut ui = self.ui.lock().await;
                     let started = ui.started;
                     ui.chrome.activity = tui::Activity::Thinking { started, chars };
+                    // 真实思考字数 → 折叠组计数 (展开时显示原文)
+                    let thought_chars = ui.thought.chars;
+                    let thought_lines = ui.thought.lines();
+                    if thought_chars > 0 {
+                        ui.chrome.fold_thought.update_count(thought_chars, thought_lines);
+                    }
                     if ui.stream_block && chars > 0 {
                         let secs = started.elapsed().as_millis() as f64 / 1000.0;
                         let status =
@@ -2876,11 +2896,17 @@ impl<'a> bolloon_agent::kernel_loop::LoopObserver for CliObserver<'a> {
             }
         }
         let mut ui = self.ui.lock().await;
-        if ui.full {
-            ui.chrome.print_above(&lines);
-        } else {
-            for l in &lines {
-                println!("{}", plain(l));
+        // 折叠模式: 详情存进 FoldGroup, 由状态行的 [+]/[-] 控制展示;
+        // 若用户已展开, 顺手打进历史区 (保持可见)。
+        let detail: Vec<String> = lines.iter().skip(1).cloned().collect();
+        ui.chrome.fold_tools.update_count(total, detail.clone());
+        if ui.chrome.fold_tools.expanded() {
+            if ui.full {
+                ui.chrome.print_above(&lines);
+            } else {
+                for l in &lines {
+                    println!("{}", plain(l));
+                }
             }
         }
     }

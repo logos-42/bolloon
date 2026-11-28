@@ -270,6 +270,7 @@ fn fmt_k(n: u32) -> String {
 }
 
 /// 输入结果
+#[derive(Debug)]
 pub enum InputOutcome {
     Line(String),
     /// Esc: 这一行不要了 (会话继续)
@@ -278,6 +279,8 @@ pub enum InputOutcome {
     Quit,
     /// Ctrl+D / 管道关闭
     Eof,
+    /// 鼠标点击 (SGR): 调用方据此切页 / 折叠展开
+    Mouse(crate::select::Key),
 }
 
 /// 补全候选项来源 (调用方注入: `/` 来自 `slash::specs`, `@` 来自 cwd, `!` 来自 shell 提示)
@@ -314,6 +317,9 @@ pub struct Chrome {
     /// **flow 布局**: `Some(下一空闲行)` = 内容还没满屏, 底栏跟在内容下方;
     /// `None` = 内容已满屏, 永久钉底 (终端滚动接管)。
     flow_top: Option<usize>,
+    /// 工具调用 / 思考过程分组折叠 (画在 status_line, 点击切换)
+    pub fold_tools: crate::fold::FoldGroup,
+    pub fold_thought: crate::fold::FoldGroup,
 }
 
 impl Chrome {
@@ -337,6 +343,8 @@ impl Chrome {
             anim: 0,
             paste_seq: 0,
             flow_top: None,
+            fold_tools: crate::fold::FoldGroup::new("工具调用", 0, "", vec![]),
+            fold_thought: crate::fold::FoldGroup::new("思考过程", 0, "", vec![]),
         }
     }
 
@@ -463,6 +471,25 @@ impl Chrome {
             }
             (Some(_), None) => format!("{C_ACCENT}→ 没有匹配候选 · Esc 关闭{RESET}"),
             (None, _) => match &self.activity {
+                Activity::Idle if self.fold_tools.count() > 0 || self.fold_thought.count() > 0 => {
+                    // 折叠栏: 本回合有工具/思考数据时替代提示文案; 点击整行切换
+                    let mut segs = Vec::new();
+                    if self.fold_tools.count() > 0 {
+                        segs.push(self.fold_tools.render(self.cells())[0].clone());
+                    }
+                    if self.fold_thought.count() > 0 {
+                        segs.push(self.fold_thought.render(self.cells())[0].clone());
+                    }
+                    let text = segs.join("  ");
+                    let styled = format!("{C_ACCENT}{text}{RESET}");
+                    let plain = crate::width::strip_ansi(&styled);
+                    let t = truncate_safe(&plain, cells.saturating_sub(6).max(4));
+                    let fill = cells.saturating_sub(disp_width(&t) + 4).max(2);
+                    format!(
+                        "{C_BORDER_BRIGHT}──{RESET} {C_DIM}{t}{RESET} {C_BORDER_BRIGHT}{}{RESET}",
+                        "─".repeat(fill)
+                    )
+                }
                 Activity::Idle => {
                     let text = if self.notes.is_empty() {
                         if self.hint.is_empty() {
@@ -566,6 +593,43 @@ impl Chrome {
         let _ = std::io::stdout().flush();
         self.drawn = true;
         self.cursor_hidden = true;
+    }
+
+    /// 鼠标点击折叠栏: y 命中 status_line 行, x 决定切哪个组。
+    /// 返回被切换组的行文本 (调用方据此打印展开详情); 未命中返回 None。
+    pub fn fold_click(&mut self, x: u16, y: u16) -> Option<Vec<String>> {
+        let top = self.chrome_top();
+        if y as usize != top {
+            return None;
+        }
+        // status_line 形如 "── [-] 工具调用 (3 步)  [-] 思考过程 (5 字) ────"
+        let line = self.status_line();
+        let plain = crate::width::strip_ansi(&line);
+        let col = x as usize;
+        // 用显示列宽定位（中文占 2 列，byte 偏移 ≠ 列号）
+        let tools_label = "工具调用";
+        let thought_label = "思考过程";
+        let tools_col = plain
+            .find(tools_label)
+            .map(|p| crate::width::disp_width(&plain[..p]));
+        let thought_col = plain
+            .find(thought_label)
+            .map(|p| crate::width::disp_width(&plain[..p]));
+        // 图标在标签前 4 列 ("[-] " 的显示宽)，整段标签前后各放宽 4 列
+        let toggle_tools = tools_col
+            .map(|c| col + 4 >= c && thought_col.map(|tc| col < tc.saturating_sub(4)).unwrap_or(true))
+            .unwrap_or(false);
+        let toggle_thought = thought_col.map(|c| col + 4 >= c).unwrap_or(false);
+
+        if toggle_tools && self.fold_tools.count() > 0 {
+            self.fold_tools.toggle();
+            return Some(self.fold_tools.render(self.cells()));
+        }
+        if toggle_thought && self.fold_thought.count() > 0 {
+            self.fold_thought.toggle();
+            return Some(self.fold_thought.render(self.cells()));
+        }
+        None
     }
 
     /// 擦掉底部区域 (要往历史里打印东西之前必须调, 否则文字会插进底栏)
@@ -769,6 +833,11 @@ impl Chrome {
                 continue;
             }
             for key in parse_keys(&bytes) {
+                // 鼠标点击交调用方处理 (切页 / 折叠), 不进 composer
+                if matches!(key, crate::select::Key::MousePress { .. }) {
+                    self.clear();
+                    return InputOutcome::Mouse(key);
+                }
                 let mut repaint = true;
                 match resolve_action(&key) {
                     EditAction::Submit => {
@@ -1021,6 +1090,48 @@ mod tests {
     /// `take_pending()` 会清掉 B 刚喂进去的输入 ⇒ B 的 `read_compose` 永远等不到字节,
     /// 全 workspace 测试就挂死在这里。用同一把锁把它们串行化。
     static INPUT_TEST_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn mouse_click_is_returned_as_outcome() {
+        let _g = INPUT_TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = crate::input::take_pending();
+        // ESC[<0;3;{chrome_top}M = 左键点底栏第一行 (status_line)
+        let mut c = Chrome::new(30, 100);
+        let top = c.chrome_top();
+        let seq = format!("\x1b[<0;3;{top}M");
+        crate::input::test_feed_pending(seq.as_bytes());
+        let src: &dyn Fn(ComplKind, &str) -> Vec<ComplItem> = &|_kind, _q| Vec::new();
+        let outcome = c.read_compose(&[], "", src);
+        assert!(
+            matches!(&outcome, InputOutcome::Mouse(crate::select::Key::MousePress { x: 3, button: 0, .. })),
+            "鼠标点击应透出: {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn fold_click_toggles_tools_group() {
+        let mut c = Chrome::new(30, 100);
+        c.fold_tools = crate::fold::FoldGroup::new(
+            "工具调用", 2, "1s", vec!["读文件".into(), "跑命令".into()],
+        );
+        let top = c.chrome_top() as u16;
+        let plain = crate::width::strip_ansi(&c.status_line());
+        // 用「工具调用」的显示列作为点击点（整行可点）
+        let p = plain.find("工具调用").unwrap();
+        let x = crate::width::disp_width(&plain[..p]) as u16;
+        let hit = c.fold_click(x, top);
+        assert!(hit.is_some(), "应命中工具组: plain={plain:?} x={x}");
+        assert!(c.fold_tools.expanded(), "点击后展开");
+    }
+
+    #[test]
+    fn fold_click_ignores_other_rows() {
+        let mut c = Chrome::new(30, 100);
+        c.fold_tools = crate::fold::FoldGroup::new("工具调用", 2, "1s", vec![]);
+        let top = c.chrome_top() as u16;
+        assert!(c.fold_click(4, top + 1).is_none(), "非状态行不误触");
+        assert!(!c.fold_tools.expanded());
+    }
 
     /// 2026-11-08: 提交后输入缓冲必须清空。AI 循环期间每帧重画 composer,
     /// 不清就会把「已发送的那句」一直画回输入框 —— 用户看到的就是输入框冻结。
