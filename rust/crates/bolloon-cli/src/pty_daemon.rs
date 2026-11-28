@@ -54,6 +54,7 @@ impl RingBuf {
         out
     }
 
+    #[allow(dead_code)] // 测试断言用
     pub fn dropped(&self) -> usize {
         self.dropped
     }
@@ -75,6 +76,7 @@ impl Hub {
     }
 
     /// 测试用：预置历史
+    #[allow(dead_code)]
     pub fn seed(&mut self, lines: Vec<String>) {
         for l in lines {
             self.ring.push(l);
@@ -83,7 +85,7 @@ impl Hub {
 
     /// 新客户端 attach：返回已注入历史回放的 receiver
     pub fn attach(&mut self) -> tokio::sync::mpsc::UnboundedReceiver<String> {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         for line in self.ring.lines() {
             let _ = tx.send(line);
         }
@@ -97,6 +99,7 @@ impl Hub {
         self.clients.retain(|tx| tx.send(line.clone()).is_ok());
     }
 
+    #[allow(dead_code)] // 测试断言用
     pub fn client_count(&self) -> usize {
         self.clients.len()
     }
@@ -160,6 +163,149 @@ pub fn kill_session(home_root: &Path, id: u32) -> Result<(), String> {
     let _ = std::fs::remove_file(socket_path(&dir, id));
     let _ = std::fs::remove_file(meta);
     Ok(())
+}
+
+/// 启动 daemon（前台运行；TUI 以 detached 子进程方式 spawn）。
+#[cfg(unix)]
+pub async fn serve(
+    home: &bolloon_agent::home::BolloonHome,
+    id: u32,
+    shell: Option<&str>,
+) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixListener;
+
+    let dir = pty_dir(home.root());
+    std::fs::create_dir_all(&dir).map_err(|e| format!("建 pty 目录失败: {e}"))?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| format!("设 pty 目录权限失败: {e}"))?;
+
+    let sock = socket_path(&dir, id);
+    let meta = meta_path(&dir, id);
+    if sock.exists() {
+        return Err(format!("会话 {id} 的 socket 已存在（可能在运行）"));
+    }
+    let _ = std::fs::remove_file(&sock);
+
+    let shell = shell
+        .map(str::to_string)
+        .or_else(|| std::env::var("SHELL").ok())
+        .unwrap_or_else(|| "/bin/sh".into());
+
+    // 起 shell 子进程（PTY 主端留在 daemon）
+    let master = portable_pty::native_pty_system()
+        .openpty(portable_pty::PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(|e| format!("开 PTY 失败: {e}"))?;
+    let child = master
+        .slave
+        .spawn_command(portable_pty::CommandBuilder::new(&shell))
+        .map_err(|e| format!("启动 shell 失败: {e}"))?;
+
+    std::fs::write(
+        &meta,
+        serde_json::to_string_pretty(&SessionMeta {
+            id,
+            shell: shell.clone(),
+            pid: child.process_id().unwrap_or(0),
+            created_ms: chrono::Utc::now().timestamp_millis(),
+        })
+        .map_err(|e| format!("序列化元数据失败: {e}"))?,
+    )
+    .map_err(|e| format!("写元数据失败: {e}"))?;
+    std::fs::set_permissions(&meta, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| format!("设元数据权限失败: {e}"))?;
+
+    let listener = UnixListener::bind(&sock).map_err(|e| format!("监听 socket 失败: {e}"))?;
+    std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| format!("设 socket 权限失败: {e}"))?;
+
+    let mut hub = Hub::new(5000);
+    let reader = master
+        .master
+        .try_clone_reader()
+        .map_err(|e| format!("克隆 PTY reader 失败: {e}"))?;
+    let writer = master
+        .master
+        .take_writer()
+        .map_err(|e| format!("取 PTY writer 失败: {e}"))?;
+    let writer = std::sync::Arc::new(std::sync::Mutex::new(writer));
+
+    // PTY 输出 → ring + 广播（阻塞读放 spawn_blocking）
+    let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    tokio::task::spawn_blocking(move || {
+        let mut reader = reader;
+        let mut buf = [0u8; 4096];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if out_tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    // daemon 常驻：退出由外部 `bolloon pty-kill` 发 SIGTERM 完成
+    // （进程退出后 socket/meta 残留由下次 attach 检测并提示）。
+    let _child_guard = child;
+    loop {
+        tokio::select! {
+            Some(bytes) = out_rx.recv() => {
+                let text = String::from_utf8_lossy(&bytes).to_string();
+                for line in text.split_inclusive('\n') {
+                    hub.broadcast(line.trim_end_matches('\n').to_string());
+                }
+            }
+            accept = listener.accept() => {
+                let (mut stream, _) = accept.map_err(|e| format!("accept 失败: {e}"))?;
+                let mut rx = hub.attach();
+                let w = writer.clone();
+                let mut client_buf = [0u8; 4096];
+                tokio::spawn(async move {
+                    // 先回放历史, 再实时转发
+                    loop {
+                        tokio::select! {
+                            Some(line) = rx.recv() => {
+                                let mut line = line;
+                                line.push('\n');
+                                if stream.write_all(line.as_bytes()).await.is_err() { break; }
+                            }
+                            n = stream.read(&mut client_buf) => {
+                                match n {
+                                    Ok(0) => break,
+                                    Ok(n) => {
+                                        // 客户端输入写 PTY（tmux 语义：无仲裁，先到先服务）
+                                        let mut w = w.lock().unwrap_or_else(|e| e.into_inner());
+                                        use std::io::Write;
+                                        if w.write_all(&client_buf[..n]).is_err() { break; }
+                                        let _ = w.flush();
+                                    }
+                                    Err(_) => break,
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub async fn serve(
+    _home: &bolloon_agent::home::BolloonHome,
+    _id: u32,
+    _shell: Option<&str>,
+) -> Result<(), String> {
+    Err("持久化终端仅支持 macOS/Linux (Windows named pipe 未实现)".into())
 }
 
 #[cfg(test)]

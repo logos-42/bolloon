@@ -191,6 +191,31 @@ enum Commands {
         #[command(subcommand)]
         action: KernelAction,
     },
+    /// 持久化本地终端会话 (tmux-like): daemon / list / kill
+    Pty {
+        #[command(subcommand)]
+        action: PtyAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum PtyAction {
+    /// 前台运行 daemon (TUI 自动 spawn; 一般不用手敲)
+    Daemon {
+        /// 会话 id
+        #[arg(long)]
+        id: u32,
+        /// shell 可执行文件路径 (默认 $SHELL)
+        #[arg(long)]
+        shell: Option<String>,
+    },
+    /// 列出存活会话
+    List,
+    /// 销毁会话 (杀 shell 进程)
+    Kill {
+        #[arg(long)]
+        id: u32,
+    },
 }
 
 #[derive(Subcommand)]
@@ -474,6 +499,37 @@ async fn main() -> anyhow::Result<()> {
         Some(Commands::SelfInfo { json, agent }) => run_self(json, &agent),
         Some(Commands::Pay { action }) => run_pay(action),
         Some(Commands::Kernel { action }) => run_kernel(action),
+        Some(Commands::Pty { action }) => run_pty(action).await,
+    }
+}
+
+async fn run_pty(action: PtyAction) -> anyhow::Result<()> {
+    let home = bolloon_agent::home::BolloonHome::resolve();
+    match action {
+        PtyAction::Daemon { id, shell } => {
+            pty_daemon::serve(&home, id, shell.as_deref())
+                .await
+                .map_err(|e| anyhow::anyhow!("PTY daemon 失败: {e}"))
+        }
+        PtyAction::List => {
+            let sessions = pty_daemon::list_sessions(home.root());
+            if sessions.is_empty() {
+                println!("（没有存活的终端会话）");
+            } else {
+                for s in sessions {
+                    println!(
+                        "终端{} · {} · pid {} · {}ms",
+                        s.id, s.shell, s.pid, s.created_ms
+                    );
+                }
+            }
+            Ok(())
+        }
+        PtyAction::Kill { id } => {
+            pty_daemon::kill_session(home.root(), id).map_err(|e| anyhow::anyhow!(e))?;
+            println!("已销毁终端{id}");
+            Ok(())
+        }
     }
 }
 
