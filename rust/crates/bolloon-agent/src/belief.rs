@@ -194,6 +194,20 @@ impl CommitmentStatus {
             CommitmentStatus::Open | CommitmentStatus::Doing | CommitmentStatus::Paused
         )
     }
+
+    /// 终态 (TLA INV: 吸收态, 不得回退)
+    pub fn is_terminal(self) -> bool {
+        matches!(self, CommitmentStatus::Done | CommitmentStatus::Dropped)
+    }
+
+    /// 合法迁移表 (TLA Next 关系)。
+    /// 终态吸收；非终态之间可自由迁移 (暂停/恢复/完成/放弃)。
+    pub fn can_transition(from: Self, to: Self) -> bool {
+        if from.is_terminal() {
+            return from == to;
+        }
+        true
+    }
 }
 
 /// 一个目标 (信念的应用)
@@ -270,6 +284,8 @@ pub enum BeliefError {
     CommitmentsFull,
     #[error("不存在: {0}")]
     NotFound(String),
+    #[error("非法状态迁移: {0} → {1} (终态不可回退)")]
+    InvalidTransition(&'static str, &'static str),
     #[error("置信度须在 0..1 之间, 收到 {0}")]
     BadConfidence(f64),
 }
@@ -548,15 +564,19 @@ impl BeliefStore {
             None => return Err(BeliefError::NotFound(id.into())),
         };
         if let Some(s) = status {
-            c.status = s;
-            if s == CommitmentStatus::Done {
-                c.progress = 100;
+            // TLA INV1: 终态吸收 — Done/Dropped 不得回退
+            if !CommitmentStatus::can_transition(c.status, s) {
+                return Err(BeliefError::InvalidTransition(c.status.as_str(), s.as_str()));
             }
+            c.status = s;
         }
         if let Some(n) = next_action.map(str::trim).filter(|n| !n.is_empty()) {
             c.next_action = n.to_string();
         }
-        if let Some(p) = progress {
+        // TLA INV2: Done ⇒ progress=100 (优先级高于传入值, 避免状态/进度不一致)
+        if c.status == CommitmentStatus::Done {
+            c.progress = 100;
+        } else if let Some(p) = progress {
             c.progress = p.min(100);
         }
         if let Some(e) = evidence.map(str::trim).filter(|e| !e.is_empty()) {
@@ -577,7 +597,7 @@ impl BeliefStore {
     }
 
     /// 按 id 设置目标状态（`/goal pause|resume|clear` 走这里同步 agent 级目标库）。
-    /// 返回是否命中；不存在则返回 false，调用方据此如实提示。
+    /// 返回是否命中；不存在或终态回退被拒则返回 false，调用方据此如实提示。
     pub fn set_commitment_status(
         &mut self,
         id: &str,
@@ -586,7 +606,15 @@ impl BeliefStore {
     ) -> bool {
         match self.commitments.iter_mut().find(|c| c.id == id) {
             Some(c) => {
+                // TLA INV1: 终态吸收
+                if !CommitmentStatus::can_transition(c.status, status) {
+                    return false;
+                }
                 c.status = status;
+                // TLA INV2: Done ⇒ progress=100
+                if status == CommitmentStatus::Done {
+                    c.progress = 100;
+                }
                 c.updated_ms = now_ms;
                 true
             }
@@ -1554,6 +1582,53 @@ fn salvage_entries(raw: &str) -> (Vec<ReflectionBelief>, Vec<ReflectionGoal>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // TLA 规格 CommitmentStatus:
+    // Init=Open; Next=任意非终态互转 | 终态→自身(吸收);
+    // INV1 终态吸收; INV2 Done ⇒ progress=100
+    #[test]
+    fn tla_commitment_terminal_absorbing() {
+        let states = [
+            CommitmentStatus::Open,
+            CommitmentStatus::Doing,
+            CommitmentStatus::Paused,
+            CommitmentStatus::Done,
+            CommitmentStatus::Dropped,
+        ];
+        for from in states {
+            for to in states {
+                if from.is_terminal() && from != to {
+                    assert!(
+                        !CommitmentStatus::can_transition(from, to),
+                        "INV1: {from:?} 不得回退到 {to:?}"
+                    );
+                }
+            }
+        }
+        // 反例(修复前): Done → Open 曾可覆盖
+        assert!(!CommitmentStatus::can_transition(CommitmentStatus::Done, CommitmentStatus::Open));
+        assert!(!CommitmentStatus::can_transition(CommitmentStatus::Dropped, CommitmentStatus::Doing));
+    }
+
+    #[test]
+    fn tla_commitment_done_implies_progress_100() {
+        let mut s = BeliefStore::default();
+        let (id, _) = s
+            .upsert_commitment("目标", Horizon::Short, None, "下一步", None, None, 1)
+            .unwrap();
+        // update_commitment: 显式 progress=50 不得覆盖 Done 的 100
+        s.update_commitment(&id, Some(CommitmentStatus::Done), None, Some(50), None, 2)
+            .unwrap();
+        let c = s.commitments.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(c.status, CommitmentStatus::Done);
+        assert_eq!(c.progress, 100, "INV2: Done ⇒ progress=100 (显式50被覆盖)");
+        // set_commitment_status 回退应被拒
+        assert!(!s.set_commitment_status(&id, CommitmentStatus::Open, 3));
+        assert_eq!(
+            s.commitments.iter().find(|c| c.id == id).unwrap().status,
+            CommitmentStatus::Done
+        );
+    }
 
     #[test]
     fn set_commitment_status_and_lookup_by_statement() {
