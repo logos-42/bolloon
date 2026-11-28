@@ -938,8 +938,9 @@ impl ChatSession {
         if let Some(n) = l.runs_left.as_mut() {
             *n = n.saturating_sub(1);
         }
-        // 次数用完且没有 --until 要判 ⇒ 直接收摊
-        if l.runs_left == Some(0) && l.until.is_none() {
+        // TLA 活性: 次数用完就收摊 (无论有没有 --until)。
+        // 旧实现在 --until 存在时让 loop 永远跑 —— 模型一直答"未满足"就是死循环。
+        if l.runs_left == Some(0) {
             self.loop_job = None;
         }
         Some(Scheduled::Loop(prompt))
@@ -983,9 +984,16 @@ impl ChatSession {
                     )]
                 }
             }
-            Err(e) => vec![format!(
-                "✗ loop 的 --until 判定失败: {e} (loop 暂停, /loop resume 恢复)"
-            )],
+            Err(e) => {
+                // TLA: 文案说"暂停"就必须真暂停 —— 旧实现只报错不设 paused, 实际继续跑
+                if let Some(l) = self.loop_job.as_mut() {
+                    l.paused = true;
+                    let _ = self.save();
+                }
+                vec![format!(
+                    "✗ loop 的 --until 判定失败: {e} (loop 已暂停, /loop resume 恢复)"
+                )]
+            }
         }
     }
 
@@ -1725,8 +1733,11 @@ impl ChatSession {
             }
             "pause" | "resume" => {
                 let pausing = sub == "pause";
-                self.goal_paused = pausing;
                 let mut out = Vec::new();
+                // TLA 原子提交: belief 库是唯一真源。只有 persist 成功才改会话内存;
+                // 任一落盘失败则回滚, 不让两库分叉。
+                let prev_paused = self.goal_paused;
+                let mut belief_ok = true;
                 if let Some(id) = self.goal_commitment_id.clone() {
                     let mut store = load_store();
                     let st = if pausing {
@@ -1739,17 +1750,28 @@ impl ChatSession {
                         .unwrap_or_default()
                         .as_millis() as u64;
                     if !store.set_commitment_status(&id, st, now) {
-                        out.push(format!("✗ agent 目标库中找不到 {id}"));
+                        out.push(format!("✗ agent 目标库中找不到 {id} (状态未改)"));
+                        belief_ok = false;
                     } else if let Err(e) = persist(&store) {
-                        out.push(format!("✗ agent 目标库落盘失败: {e}"));
+                        out.push(format!("✗ agent 目标库落盘失败: {e} (状态未改)"));
+                        belief_ok = false;
                     }
                 }
-                let _ = self.save();
-                out.push(if pausing {
-                    "✓ 目标已暂停 (会话 + agent 目标库, /goal resume 恢复)".to_string()
-                } else {
-                    "✓ 目标已恢复 (会话 + agent 目标库)".to_string()
-                });
+                if belief_ok {
+                    self.goal_paused = pausing;
+                    if let Err(e) = self.save() {
+                        // 会话落盘失败 ⇒ 回滚内存, 与 belief 库保持一致(重新从库读真源)
+                        self.goal_paused = prev_paused;
+                        out.push(format!("✗ 会话落盘失败: {e} (已回滚内存状态)"));
+                    }
+                }
+                if !out.iter().any(|s| s.starts_with("✗")) {
+                    out.push(if pausing {
+                        "✓ 目标已暂停 (会话 + agent 目标库, /goal resume 恢复)".to_string()
+                    } else {
+                        "✓ 目标已恢复 (会话 + agent 目标库)".to_string()
+                    });
+                }
                 out
             }
             "draft" | "gate" | "wait" | "unwait" => vec![format!(
@@ -4117,6 +4139,8 @@ mod tests {
     #[tokio::test]
     async fn goal_commitment_id_roundtrip() {
         let mut s = sess();
+        // 独立 id 避免与其它并行测试同毫秒会话撞名 (临时目录已隔离, 再加 id 后缀双保险)
+        s.id = format!("{}-goal", s.id);
         s.goal = Some("完成项目验收".into());
         s.goal_commitment_id = Some("c-test-1".into());
         s.goal_paused = true;

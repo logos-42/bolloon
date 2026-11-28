@@ -2734,7 +2734,7 @@ impl<'a> bolloon_agent::kernel_loop::LoopStrategy for CliStrategy<'a> {
         tools: Vec<bolloon_llm::ToolSchema>,
     ) -> Result<bolloon_llm::GenerateResult, String> {
         // 已中断过: 重试也不许再发请求 (循环会重试, 这里立刻返回)
-        if self.interrupted.load(std::sync::atomic::Ordering::Relaxed) {
+        if self.interrupted.load(std::sync::atomic::Ordering::Acquire) {
             return Err("用户中断".to_string());
         }
         let mut params = bolloon_llm::GenerateParams::new(model, messages);
@@ -2768,7 +2768,7 @@ impl<'a> bolloon_agent::kernel_loop::LoopStrategy for CliStrategy<'a> {
             let mut watch = self.watch.lock().await;
             let r = loop {
                 tokio::select! {
-                    rr = &mut fut => break rr,
+                    biased; // TLA 活性: 中断与响应同时就绪时, 优先处理中断
                     maybe = rx.recv() => {
                         if let Some(d) = maybe {
                             acc.push_str(&d);
@@ -2782,7 +2782,7 @@ impl<'a> bolloon_agent::kernel_loop::LoopStrategy for CliStrategy<'a> {
                     }
                     // **一次 Ctrl+C = 中断这一回合** (raw 模式下不会有 SIGINT, 只能读键)
                     _ = watch.recv() => {
-                        self.interrupted.store(true, std::sync::atomic::Ordering::Relaxed);
+                        self.interrupted.store(true, std::sync::atomic::Ordering::Release);
                         break Err(bolloon_llm::LlmError::Network("用户中断".into()));
                     }
                     _ = tick.tick() => {
@@ -2793,6 +2793,7 @@ impl<'a> bolloon_agent::kernel_loop::LoopStrategy for CliStrategy<'a> {
                         // flush_logs(.., true) 会用 note 覆盖掉 Thinking 秒表。
                         ui.chrome.draw();
                     }
+                    rr = &mut fut => break rr,
                 }
                 // 节流 ~11 FPS 重绘: 增量到达或 tick 都走这里
                 if last_paint.elapsed() >= std::time::Duration::from_millis(90) {
@@ -2835,11 +2836,12 @@ impl<'a> bolloon_agent::kernel_loop::LoopStrategy for CliStrategy<'a> {
         // 非流式 (续轮 / 非全屏): 照样能被 Ctrl+C 打断
         let mut watch = self.watch.lock().await;
         tokio::select! {
-            r = self.llm.generate(provider_id, params) => r.map_err(|e| e.to_string()),
+            biased; // TLA: 中断优先于已就绪的响应
             _ = watch.recv() => {
-                self.interrupted.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.interrupted.store(true, std::sync::atomic::Ordering::Release);
                 Err("用户中断".to_string())
             }
+            r = self.llm.generate(provider_id, params) => r.map_err(|e| e.to_string()),
         }
     }
 }
