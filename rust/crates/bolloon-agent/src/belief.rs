@@ -575,6 +575,39 @@ impl BeliefStore {
             .filter(|c| c.status.is_active())
             .collect()
     }
+
+    /// 按 id 设置目标状态（`/goal pause|resume|clear` 走这里同步 agent 级目标库）。
+    /// 返回是否命中；不存在则返回 false，调用方据此如实提示。
+    pub fn set_commitment_status(
+        &mut self,
+        id: &str,
+        status: CommitmentStatus,
+        now_ms: u64,
+    ) -> bool {
+        match self.commitments.iter_mut().find(|c| c.id == id) {
+            Some(c) => {
+                c.status = status;
+                c.updated_ms = now_ms;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// 按 statement 找目标 id（会话目标文本 ↔ Commitment 的桥）。
+    /// 先精确匹配，再退化到包含关系（会话文本常带前缀/后缀）。
+    pub fn commitment_id_by_statement(&self, statement: &str) -> Option<String> {
+        let s = statement.trim();
+        self.commitments
+            .iter()
+            .find(|c| c.statement.trim() == s)
+            .or_else(|| {
+                self.commitments
+                    .iter()
+                    .find(|c| c.statement.contains(s) || s.contains(c.statement.as_str()))
+            })
+            .map(|c| c.id.clone())
+    }
 }
 
 // ────────────────────────── SQLite 落盘 ──────────────────────────
@@ -1521,6 +1554,21 @@ fn salvage_entries(raw: &str) -> (Vec<ReflectionBelief>, Vec<ReflectionGoal>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_commitment_status_and_lookup_by_statement() {
+        let mut s = BeliefStore::default();
+        let (id, _) = s
+            .upsert_commitment("完成季度报告", Horizon::Long, None, "写初稿", None, None, 1)
+            .unwrap();
+        assert_eq!(s.commitment_id_by_statement("完成季度报告"), Some(id.clone()));
+        assert!(s.set_commitment_status(&id, CommitmentStatus::Paused, 2));
+        assert_eq!(
+            s.commitments.iter().find(|c| c.id == id).unwrap().status,
+            CommitmentStatus::Paused
+        );
+        assert!(!s.set_commitment_status("不存在", CommitmentStatus::Doing, 3));
+    }
 
     fn store() -> BeliefStore {
         let mut s = BeliefStore::default();
