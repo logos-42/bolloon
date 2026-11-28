@@ -377,6 +377,8 @@ pub enum Key {
     WheelUp,
     /// 鼠标滚轮下
     WheelDown,
+    /// 鼠标点击 (SGR: `ESC [ < button ; x ; y M`), 坐标从 1 起
+    MousePress { x: u16, y: u16, button: u8 },
     Backspace,
     Space,
     Char(char),
@@ -429,14 +431,24 @@ pub fn parse_keys(bytes: &[u8]) -> Vec<Key> {
                                 bytes[i..].iter().position(|&c| c == b'M' || c == b'm')
                             {
                                 let body = &bytes[i + 3..i + end];
-                                let bnum = std::str::from_utf8(body)
+                                let parts: Vec<Option<u16>> = std::str::from_utf8(body)
                                     .ok()
-                                    .and_then(|t| t.split(';').next())
-                                    .and_then(|t| t.parse::<u16>().ok())
-                                    .unwrap_or(0);
+                                    .map(|t| {
+                                        t.split(';')
+                                            .map(|s| s.parse::<u16>().ok())
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                let bnum = parts.first().copied().flatten().unwrap_or(0);
                                 match bnum & 0xff {
                                     64 => out.push(Key::WheelUp),
                                     65 => out.push(Key::WheelDown),
+                                    // 普通点击 (左/中/右) 只认按下(M); 抬起(m) 忽略
+                                    b if b <= 2 && bytes[i + end] == b'M' => {
+                                        let x = parts.get(1).copied().flatten().unwrap_or(0);
+                                        let y = parts.get(2).copied().flatten().unwrap_or(0);
+                                        out.push(Key::MousePress { x, y, button: b as u8 });
+                                    }
                                     _ => {}
                                 }
                                 i += end + 1;
@@ -750,7 +762,8 @@ pub fn tui_select(title: &str, items: &[TuiChoice], opts: &SelectOptions) -> Opt
             }
             // 选择器没有"光标编辑"这回事: Delete / Ctrl+A / Ctrl+E / Ctrl+U 一律不响应;
             // Ctrl+D 在选择器里也不算退出 (退出的唯一入口是选 Cancel 行 / Esc)
-            Key::Delete | Key::CtrlA | Key::CtrlE | Key::CtrlU | Key::Eof => {}
+            Key::Delete | Key::CtrlA | Key::CtrlE | Key::CtrlU | Key::Eof
+            | Key::MousePress { .. } => {}
             // 滚轮: 一次滚 3 行 (光标跟着走 → 顺手就能 Enter)
             Key::WheelUp => {
                 for _ in 0..3 {
@@ -1029,6 +1042,23 @@ pub fn read_key_raw() -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::width::set_term_size;
+
+    #[test]
+    fn parses_sgr_mouse_press() {
+        // ESC[<0;10;3M = 左键按下, x=10, y=3
+        let keys = parse_keys(b"\x1b[<0;10;3M");
+        assert!(
+            keys.contains(&Key::MousePress { x: 10, y: 3, button: 0 }),
+            "应解析左键点击: {keys:?}"
+        );
+        // 滚轮仍走 WheelUp/Down, 不产出 MousePress
+        let keys = parse_keys(b"\x1b[<64;10;3M");
+        assert!(keys.contains(&Key::WheelUp), "滚轮上: {keys:?}");
+        assert!(!keys.iter().any(|k| matches!(k, Key::MousePress { .. })));
+        // 右键 button=2
+        let keys = parse_keys(b"\x1b[<2;1;1M");
+        assert!(keys.contains(&Key::MousePress { x: 1, y: 1, button: 2 }));
+    }
 
     fn items() -> Vec<TuiChoice> {
         (1..=30)
