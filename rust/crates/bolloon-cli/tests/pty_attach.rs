@@ -51,14 +51,15 @@ async fn two_clients_attach_and_survive_restart() {
     // 1) 起 daemon（id=77, shell=/bin/sh）
     let mut daemon = Command::new(bin)
         .args(["pty", "daemon", "--id", "77", "--shell", "/bin/sh"])
-        .env("HOME", &home_str)
+        .env("BOLLOON_HOME", &home_str)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn daemon");
 
-    let sock = home.join("pty/77.sock");
-    let meta = home.join("pty/77.json");
+    // BolloonHome::resolve() 读 BOLLOON_HOME, root = <base>/rust
+    let sock = home.join("rust/pty/77.sock");
+    let meta = home.join("rust/pty/77.json");
     let deadline = Instant::now() + Duration::from_secs(10);
     while !sock.exists() || !meta.exists() {
         assert!(Instant::now() < deadline, "daemon 没起来");
@@ -97,7 +98,7 @@ async fn two_clients_attach_and_survive_restart() {
     // 5) pty-kill 真杀进程
     let out = Command::new(bin)
         .args(["pty", "kill", "--id", "77"])
-        .env("HOME", &home_str)
+        .env("BOLLOON_HOME", &home_str)
         .output()
         .expect("run pty-kill");
     assert!(out.status.success(), "pty-kill 失败: {}", String::from_utf8_lossy(&out.stderr));
@@ -117,12 +118,12 @@ async fn pty_list_shows_live_session() {
 
     let mut daemon = Command::new(bin)
         .args(["pty", "daemon", "--id", "88", "--shell", "/bin/sh"])
-        .env("HOME", &home_str)
+        .env("BOLLOON_HOME", &home_str)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let meta = home.join("pty/88.json");
+    let meta = home.join("rust/pty/88.json");
     let deadline = Instant::now() + Duration::from_secs(10);
     while !meta.exists() {
         assert!(Instant::now() < deadline);
@@ -131,7 +132,7 @@ async fn pty_list_shows_live_session() {
 
     let out = Command::new(bin)
         .args(["pty", "list"])
-        .env("HOME", &home_str)
+        .env("BOLLOON_HOME", &home_str)
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
