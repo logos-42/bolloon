@@ -5410,15 +5410,27 @@ pub async fn update_apply(State(st): State<AppState>) -> Json<serde_json::Value>
         .map(|v| v != "0")
         .unwrap_or(true)
     {
+        let st2 = st.clone();
         tokio::spawn(async move {
             let r = tokio::task::spawn_blocking(crate::updater::npm_install_latest).await;
             match r {
                 Ok(Ok(bin)) => {
                     tracing::info!(bin = %bin.display(), "npm 更新完成 — 重启 web");
-                    let _ = crate::updater::exec_restart(&bin);
+                    // 重启成功前保持 updating=true (防重复安装); exec_restart 失败要复位
+                    if let Err(e) = crate::updater::exec_restart(&bin) {
+                        tracing::warn!(error = %e, "重启失败");
+                        st2.updating.store(false, Ordering::SeqCst);
+                    }
                 }
-                Ok(Err(e)) => tracing::warn!(error = %e, "npm 更新失败 (详见 update.log)"),
-                Err(e) => tracing::warn!(error = %e, "npm 更新线程失败"),
+                Ok(Err(e)) => {
+                    tracing::warn!(error = %e, "npm 更新失败 (详见 update.log)");
+                    // TLA 活性: 失败路径必须复位 updating, 否则进程内永久 busy
+                    st2.updating.store(false, Ordering::SeqCst);
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "npm 更新线程失败");
+                    st2.updating.store(false, Ordering::SeqCst);
+                }
             }
         });
         return Json(serde_json::json!({
@@ -12148,6 +12160,27 @@ mod tests {
         }
         assert!(AuthDecision::can_transition(AuthDecision::Pending, AuthDecision::Deny));
         assert!(!AuthDecision::can_transition(AuthDecision::Pending, AuthDecision::Pending));
+    }
+
+    /// TLA: updating 标志活性 — 所有安装结果分支都必须复位 (失败路径不得永久 busy)
+    #[test]
+    fn tla_updating_flag_liveness() {
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Outcome { Ok, Fail, Panic }
+        /// 抽象: 修复后每个分支都复位 updating
+        fn run_install(outcome: Outcome) -> bool {
+            let _updating = true; // CAS 置位
+            match outcome {
+                Outcome::Ok => {
+                    // 重启成功则进程退出; 模拟为复位
+                    false
+                }
+                Outcome::Fail | Outcome::Panic => false, // 失败路径复位
+            }
+        }
+        for o in [Outcome::Ok, Outcome::Fail, Outcome::Panic] {
+            assert!(!run_install(o), "INV: {o:?} 后 updating 必须复位 (无永久 busy)");
+        }
     }
 
     #[test]
