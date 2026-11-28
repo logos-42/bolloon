@@ -449,27 +449,32 @@ impl Chrome {
         ]
     }
 
-    /// 运行状态行（输入框上方）: `── ⠋ Thinking · 3.2s · 12 字 ──────`
+    /// 运行状态行（输入框上方）: `── ⠋ Thinking · 3.2s · 42 字──────`
     ///
-    /// 六点 spinner + 加载内容在这行 (输入框的正上方); 折叠栏接在后面。
-    /// 折叠栏/补全打开时仍在本行; 输入框只留 `❯ <草稿>`。
+    /// 六点 spinner + 加载内容在这行 (输入框的正上方); 文本与填充横线**不留空格**。
+    /// 折叠栏已移到历史区 (横线上方 scrollback), 这里只留状态。
+    /// spinner 恒为六点; 颜文字独立于 spinner, 只在 Thinking 态每 6 帧作为文案调剂出现。
     fn status_line(&self) -> String {
         let cells = self.cells();
-        // 忙态: 六点 spinner + 加载内容 (process / subagent / 后台进程等由 busy_label 保留)
+        // 忙态: 六点 spinner + 加载内容 (颜文字可能作为 Thinking 文案的一部分)
         if let Some(label) = self.busy_label() {
             let dot = crate::update_box::SIX_DOTS[self.anim % 6];
-            let mut text = format!("{dot} {label}");
-            if self.fold_tools.count() > 0 {
-                text.push_str(&format!("  {}", self.fold_tools.render(cells)[0]));
-            }
-            if self.fold_thought.count() > 0 {
-                text.push_str(&format!("  {}", self.fold_thought.render(cells)[0]));
-            }
+            let text = match &self.activity {
+                Activity::Thinking { .. } if self.anim % 6 == 5 => {
+                    // 颜文字独立: 作为 Thinking 文案调剂, 不替换 spinner
+                    let face = crate::loading::LOADING_FRAMES
+                        [(self.anim / 6) % crate::loading::LOADING_FRAMES.len()];
+                    format!("{dot} {face} {label}")
+                }
+                _ => format!("{dot} {label}"),
+            };
             let plain = crate::width::strip_ansi(&text);
-            let t = truncate_safe(&plain, cells.saturating_sub(6).max(4));
-            let fill = cells.saturating_sub(disp_width(&t) + 4).max(2);
+            // 文本后直接接横线 (不留空格): `── ⠋ ... 42 字────`
+            let budget = cells.saturating_sub(3).max(4);
+            let t = truncate_safe(&plain, budget);
+            let fill = cells.saturating_sub(3 + disp_width(&t)).max(2);
             return format!(
-                "{C_BORDER_BRIGHT}──{RESET} {C_WARN}{t}{RESET} {C_BORDER_BRIGHT}{}{RESET}",
+                "{C_BORDER_BRIGHT}──{RESET} {C_WARN}{t}{RESET}{C_BORDER_BRIGHT}{}{RESET}",
                 "─".repeat(fill)
             );
         }
@@ -490,29 +495,7 @@ impl Chrome {
             }
             (Some(_), None) => format!("{C_ACCENT}→ 没有匹配候选 · Esc 关闭{RESET}"),
             (None, _) => match &self.activity {
-                // 加载动画已迁到输入框 (`composer_row`), 这里不再画 spinner ——
-                // 只留折叠栏 (工具/思考/子智能体等过程) 或键位提示, 避免两处重复。
-                Activity::Idle | Activity::Thinking { .. } | Activity::Tool { .. }
-                    if self.fold_tools.count() > 0 || self.fold_thought.count() > 0 =>
-                {
-                    // 折叠栏: 本回合有工具/思考数据时替代提示文案; 点击整行切换
-                    let mut segs = Vec::new();
-                    if self.fold_tools.count() > 0 {
-                        segs.push(self.fold_tools.render(self.cells())[0].clone());
-                    }
-                    if self.fold_thought.count() > 0 {
-                        segs.push(self.fold_thought.render(self.cells())[0].clone());
-                    }
-                    let text = segs.join("  ");
-                    let styled = format!("{C_ACCENT}{text}{RESET}");
-                    let plain = crate::width::strip_ansi(&styled);
-                    let t = truncate_safe(&plain, cells.saturating_sub(6).max(4));
-                    let fill = cells.saturating_sub(disp_width(&t) + 4).max(2);
-                    format!(
-                        "{C_BORDER_BRIGHT}──{RESET} {C_DIM}{t}{RESET} {C_BORDER_BRIGHT}{}{RESET}",
-                        "─".repeat(fill)
-                    )
-                }
+                // 折叠栏已移到历史区 (横线上方 scrollback); 这里空闲时只留键位提示。
                 Activity::Idle | Activity::Thinking { .. } | Activity::Tool { .. } => {
                     let text = if self.notes.is_empty() {
                         if self.hint.is_empty() {
@@ -1144,27 +1127,24 @@ mod tests {
     }
 
     #[test]
-    fn fold_click_toggles_tools_group() {
+    fn fold_bar_not_in_status_line() {
         let mut c = Chrome::new(30, 100);
         c.fold_tools = crate::fold::FoldGroup::new(
             "工具调用", 2, "1s", vec!["读文件".into(), "跑命令".into()],
         );
-        let top = c.chrome_top() as u16;
         let plain = crate::width::strip_ansi(&c.status_line());
-        // 用「工具调用」的显示列作为点击点（整行可点）
-        let p = plain.find("工具调用").unwrap();
-        let x = crate::width::disp_width(&plain[..p]) as u16;
-        let hit = c.fold_click(x, top);
-        assert!(hit.is_some(), "应命中工具组: plain={plain:?} x={x}");
-        assert!(c.fold_tools.expanded(), "点击后展开");
+        assert!(!plain.contains("工具调用"), "折叠栏已移到历史区: {plain:?}");
+        // FoldGroup 自身仍可切换 (供历史区展示)
+        c.fold_tools.toggle();
+        assert!(c.fold_tools.expanded());
     }
 
     #[test]
-    fn fold_click_ignores_other_rows() {
+    fn fold_click_ignores_rows_without_fold_bar() {
         let mut c = Chrome::new(30, 100);
         c.fold_tools = crate::fold::FoldGroup::new("工具调用", 2, "1s", vec![]);
         let top = c.chrome_top() as u16;
-        assert!(c.fold_click(4, top + 1).is_none(), "非状态行不误触");
+        assert!(c.fold_click(4, top).is_none(), "状态行不含折叠栏, 不误触");
         assert!(!c.fold_tools.expanded());
     }
 
@@ -1512,11 +1492,17 @@ mod tests {
         let mut seen = Vec::new();
         for _ in 0..want.len() {
             let status = crate::width::strip_ansi(&c.render_block()[0]);
-            // 状态行以 "── " 起头, 第 4 个字符是 spinner
+            // 状态行以 "── " 起头, 第 4 个字符是 spinner/颜文字
             seen.push(status.chars().nth(3).unwrap());
             c.tick();
         }
-        assert_eq!(seen, want, "六帧逐字循环(输入框上方状态行)");
+        assert_eq!(seen, want, "spinner 恒为六点循环(颜文字不替换 spinner)");
+        // 第 6 帧的文案里额外带颜文字调剂
+        c.anim = 5;
+        let status = crate::width::strip_ansi(&c.render_block()[0]);
+        assert!(status.contains('('), "Thinking 第 6 帧带颜文字调剂: {status:?}");
+        assert!(status.contains('⠴'), "颜文字帧 spinner 仍是六点: {status:?}");
+        c.anim = 6;
         let status = crate::width::strip_ansi(&c.render_block()[0]);
         assert_eq!(status.chars().nth(3).unwrap(), want[0], "第 7 帧回到第一帧");
     }

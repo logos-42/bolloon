@@ -2860,6 +2860,8 @@ struct CliObserver<'a> {
     facts: tokio::sync::Mutex<Vec<ToolFact>>,
     total: std::sync::atomic::AtomicUsize,
     names: tokio::sync::Mutex<Vec<String>>,
+    /// 工具开跑前已吐的字数 (工具结束后恢复思考态, 字数不倒退)
+    prev_chars: std::sync::atomic::AtomicUsize,
 }
 
 impl<'a> CliObserver<'a> {
@@ -2869,6 +2871,7 @@ impl<'a> CliObserver<'a> {
             facts: tokio::sync::Mutex::new(vec![]),
             total: std::sync::atomic::AtomicUsize::new(0),
             names: tokio::sync::Mutex::new(vec![]),
+            prev_chars: std::sync::atomic::AtomicUsize::new(0),
         }
     }
     fn tool_count(&self) -> u32 {
@@ -2881,6 +2884,23 @@ impl<'a> CliObserver<'a> {
 
 #[async_trait::async_trait]
 impl<'a> bolloon_agent::kernel_loop::LoopObserver for CliObserver<'a> {
+    /// 工具开跑: 加载行改成 `⠋ 动作 · 工具名 · 秒表` (process / 子智能体等过程可见)
+    async fn on_tool_begin(&self, _turn: u32, call: &bolloon_harness::ToolCall) {
+        let mut ui = self.ui.lock().await;
+        if !ui.full {
+            return;
+        }
+        if let tui::Activity::Thinking { chars, .. } = &ui.chrome.activity {
+            self.prev_chars
+                .store(*chars, std::sync::atomic::Ordering::Relaxed);
+        }
+        ui.chrome.activity = tui::Activity::Tool {
+            name: call.name.clone(),
+            started: std::time::Instant::now(),
+        };
+        ui.chrome.draw();
+    }
+
     async fn on_tool_result(
         &self,
         _turn: u32,
@@ -2921,6 +2941,16 @@ impl<'a> bolloon_agent::kernel_loop::LoopObserver for CliObserver<'a> {
             ms: outcome.elapsed_ms,
             evidence,
         });
+        // 工具结束: 加载行回到思考态 (秒表沿用本回合起点, 字数不倒退)
+        let mut ui = self.ui.lock().await;
+        if ui.full {
+            let chars = self.prev_chars.load(std::sync::atomic::Ordering::Relaxed);
+            ui.chrome.activity = tui::Activity::Thinking {
+                started: ui.started,
+                chars,
+            };
+            ui.chrome.draw();
+        }
     }
 
     async fn on_turn_end(&self, _turn: u32, step: &bolloon_agent::kernel_loop::LoopStep) {
@@ -2956,17 +2986,19 @@ impl<'a> bolloon_agent::kernel_loop::LoopObserver for CliObserver<'a> {
             }
         }
         let mut ui = self.ui.lock().await;
-        // 折叠模式: 详情存进 FoldGroup, 由状态行的 [+]/[-] 控制展示;
-        // 若用户已展开, 顺手打进历史区 (保持可见)。
+        // 折叠栏打进历史区 (横线上方 scrollback); 状态行只留 spinner+Thinking。
         let detail: Vec<String> = lines.iter().skip(1).cloned().collect();
         ui.chrome.fold_tools.update_count(total, detail.clone());
+        let fold_line = ui.chrome.fold_tools.render(ui.chrome.cols)[0].clone();
+        let mut to_print = vec![fold_line];
         if ui.chrome.fold_tools.expanded() {
-            if ui.full {
-                ui.chrome.print_above(&lines);
-            } else {
-                for l in &lines {
-                    println!("{}", plain(l));
-                }
+            to_print.extend(lines.iter().skip(1).cloned());
+        }
+        if ui.full {
+            ui.chrome.print_above(&to_print);
+        } else {
+            for l in &to_print {
+                println!("{}", plain(l));
             }
         }
     }
