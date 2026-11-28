@@ -23,6 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod chat_command;
 mod learning;
+mod pty_daemon;
 mod slash;
 
 #[derive(Parser)]
@@ -4397,6 +4398,7 @@ impl ThoughtAccum {
         }
     }
 
+    #[allow(dead_code)] // 测试断言用; 展示走 lines()
     fn text(&self) -> &str {
         &self.buf
     }
