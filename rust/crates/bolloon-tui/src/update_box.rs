@@ -46,6 +46,18 @@ impl Countdown {
     }
 }
 
+/// 把框格重绘到屏幕顶部（绝对行号 + 整行擦，不碰 scrollback）。
+/// 调用方须先 `Chrome::reset_screen()` 清屏。
+pub fn redraw_at_top(lines: &[String]) {
+    use std::io::Write;
+    let mut out = String::from("\x1b[?25l"); // 隐藏光标
+    for (i, line) in lines.iter().enumerate() {
+        out.push_str(&format!("\x1b[{}H\x1b[2K{}", i + 1, line));
+    }
+    print!("{out}");
+    let _ = std::io::stdout().flush();
+}
+
 /// 渲染框格（固定 7 行，保证几何稳定）
 pub fn render(state: &UpdateState, elapsed_ms: u128, cols: usize) -> Vec<String> {
     let w = cols.clamp(30, 100);

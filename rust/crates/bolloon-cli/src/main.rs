@@ -2452,14 +2452,17 @@ async fn run_chat(channel: &str, resume: Option<&str>) -> anyhow::Result<()> {
                     continue;
                 }
                 chat_command::Cmd::Update { install } => {
-                    let action = if install {
-                        UpdateAction::Install
-                    } else {
-                        UpdateAction::Check
-                    };
-                    let lines = match run_update(action) {
-                        Ok(()) => vec!["✓ 更新流程已执行 (输出见上)".to_string()],
-                        Err(e) => vec![format!("✗ 更新失败: {e}")],
+                    if install {
+                        run_update_interactive(&mut chrome, full).await;
+                        refresh_status(&mut chrome, &sess);
+                        if full {
+                            chrome.draw();
+                        }
+                        continue;
+                    }
+                    let lines = match run_update(UpdateAction::Check) {
+                        Ok(()) => vec!["✓ 检查完成 (输出见上)".to_string()],
+                        Err(e) => vec![format!("✗ 检查失败: {e}")],
                     };
                     emit(&mut chrome, full, &lines);
                     continue;
@@ -4152,6 +4155,119 @@ fn install_via_signed() -> Result<String, String> {
     // 桌面 App 的验签安装由 Tauri 更新器完成；CLI 内没有 app handle，
     // 如实返回不可在此环境执行，避免「假装验签」。
     Err("桌面 App 更新请在 App 内触发（Tauri 更新器含 minisign 验签）".into())
+}
+
+/// 执行安装并返回版本（供交互模式与文本模式共用）
+fn perform_install() -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    match detect_update_env(&exe) {
+        UpdateEnv::Cli => install_via_npm(),
+        UpdateEnv::TauriApp => install_via_signed(),
+    }
+}
+
+/// TUI 交互更新：框格 + 六点动画 + 装完 5 秒倒计时重启。
+async fn run_update_interactive(chrome: &mut bolloon_tui::Chrome, full: bool) {
+    use bolloon_tui::update_box::{Countdown, UpdateState, render};
+
+    if full {
+        chrome.reset_screen();
+    }
+    let cols = chrome.cols.max(30);
+    let started = std::time::Instant::now();
+    let mut task = tokio::task::spawn_blocking(perform_install);
+
+    let state = loop {
+        let elapsed = started.elapsed().as_millis();
+        let box_lines = render(
+            &UpdateState::Working { msg: "正在安装… 请稍候".into() },
+            elapsed,
+            cols,
+        );
+        if full {
+            bolloon_tui::update_box::redraw_at_top(&box_lines);
+        } else {
+            for l in &box_lines {
+                println!("{}", bolloon_tui::width::strip_ansi(l));
+            }
+        }
+        tokio::select! {
+            r = &mut task => break r.unwrap_or_else(|e| Err(format!("安装任务异常: {e}"))),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
+        }
+    };
+
+    let final_state = match &state {
+        Ok(version) => UpdateState::Done { version: version.clone() },
+        Err(e) => UpdateState::Failed { error: e.clone() },
+    };
+    // 失败：显示框格后等任意键退出
+    if state.is_err() {
+        let box_lines = render(&final_state, 0, cols);
+        if full {
+            bolloon_tui::update_box::redraw_at_top(&box_lines);
+        } else {
+            for l in &box_lines {
+                println!("{}", bolloon_tui::width::strip_ansi(l));
+            }
+        }
+        if full {
+            let _ = bolloon_tui::input::ask_line("按回车退出…", &[], false);
+        }
+        return;
+    }
+
+    // 完成：5 秒倒计时，任意键立即重启
+    let mut countdown = Countdown::new(5);
+    loop {
+        let box_lines = render(&final_state, started.elapsed().as_millis(), cols);
+        if full {
+            bolloon_tui::update_box::redraw_at_top(&box_lines);
+        }
+        if countdown.finished() {
+            break;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => countdown.tick_100ms(),
+            _ = tokio::task::spawn_blocking(bolloon_tui::select::read_key_raw) => break,
+        }
+    }
+
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => {
+            if full {
+                bolloon_tui::update_box::redraw_at_top(&render(
+                    &UpdateState::Failed { error: format!("重启失败: {e}") },
+                    0,
+                    cols,
+                ));
+            }
+            return;
+        }
+    };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match bolloon_agent::updater::restart(&exe, &args) {
+        Ok(pid) => {
+            if full {
+                let _ = bolloon_tui::input::ask_line(
+                    &format!("新进程 pid {pid}，回车退出…"),
+                    &[],
+                    false,
+                );
+            }
+            std::process::exit(0);
+        }
+        Err(e) => {
+            if full {
+                bolloon_tui::update_box::redraw_at_top(&render(
+                    &UpdateState::Failed { error: format!("重启失败: {e}") },
+                    0,
+                    cols,
+                ));
+            }
+        }
+    }
 }
 
 fn run_update(action: UpdateAction) -> anyhow::Result<()> {
