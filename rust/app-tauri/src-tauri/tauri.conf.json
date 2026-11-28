@@ -4,7 +4,7 @@
   "version": "0.7.12",
   "identifier": "cn.bolloon.mobile",
   "build": {
-    "frontendDist": "../../../dist/web"
+    "frontendDist": "../ui"
   },
   "app": {
     "windows": [],

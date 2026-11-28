@@ -129,7 +129,7 @@ done
 echo "== 4/5 生成清单 =="
 OUT_DIR="${OUT_DIR:-$ROOT/release/update}"
 mkdir -p "$OUT_DIR"
-npx tsx "$ROOT/scripts/gen-update-manifest.ts" \
+node "$ROOT/scripts/gen-update-manifest.mjs" \
   --bundle-dir "$BUNDLE" \
   --version "$VER_CONF" \
   --notes "${NOTES:-$VER_CONF 换签名密钥版本}" \

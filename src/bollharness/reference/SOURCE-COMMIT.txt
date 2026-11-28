@@ -1,3 +1,0 @@
-# README
-
-This directory is for reference purposes - it contains a snapshot from the Towow project for historical reference.
