@@ -533,6 +533,9 @@ struct Persisted {
     goal: Option<String>,
     #[serde(default)]
     goal_paused: bool,
+    /// `/goal` 对应的 agent 级 Commitment id (跨会话持久)
+    #[serde(default)]
+    goal_commitment_id: Option<String>,
     #[serde(default)]
     subgoals: Vec<String>,
     #[serde(default)]
@@ -562,6 +565,8 @@ pub struct ChatSession {
     /// 跨轮持续目标 (`/goal`), 每条消息都会带上
     pub goal: Option<String>,
     pub goal_paused: bool,
+    /// `/goal` 对应的 agent 级 Commitment id (跨会话持久)
+    pub goal_commitment_id: Option<String>,
     /// 目标子条件 (`/subgoal`)
     pub subgoals: Vec<String>,
     /// `/loop` 的循环任务
@@ -602,6 +607,7 @@ impl ChatSession {
             busy: BusyMode::Steer,
             goal: None,
             goal_paused: false,
+            goal_commitment_id: None,
             subgoals: Vec::new(),
             loop_job: None,
         };
@@ -705,6 +711,7 @@ impl ChatSession {
             busy: self.busy,
             goal: self.goal.clone(),
             goal_paused: self.goal_paused,
+            goal_commitment_id: self.goal_commitment_id.clone(),
             subgoals: self.subgoals.clone(),
             loop_job: self.loop_job.clone(),
         };
@@ -768,6 +775,7 @@ impl ChatSession {
             self.busy = parsed.busy;
             self.goal = parsed.goal;
             self.goal_paused = parsed.goal_paused;
+            self.goal_commitment_id = parsed.goal_commitment_id;
             self.subgoals = parsed.subgoals;
             self.loop_job = parsed.loop_job;
             self.attachments.clear();
@@ -1627,6 +1635,9 @@ impl ChatSession {
     }
 
     fn goal_cmd(&mut self, args: &str) -> Vec<String> {
+        use bolloon_agent::belief::{CommitmentStatus, Horizon};
+        use bolloon_agent::belief_tools::{load_store, persist};
+
         let mut t = args.trim();
         if let Some(rest) = t.strip_prefix("--") {
             t = rest.trim();
@@ -1634,6 +1645,18 @@ impl ChatSession {
         let mut it = t.splitn(2, char::is_whitespace);
         let sub = it.next().unwrap_or("");
         let _rest = it.next().unwrap_or("").trim();
+
+        // agent 级目标库状态（与会话级目标并行展示）
+        let agent_active = {
+            let store = load_store();
+            store
+                .active_commitments()
+                .iter()
+                .take(5)
+                .map(|c| format!("  · [{}] {} ({})", c.status.as_str(), c.statement, c.id))
+                .collect::<Vec<_>>()
+        };
+
         match sub {
             "" | "show" | "status" => {
                 let mut out = vec![match (&self.goal, self.goal_paused) {
@@ -1644,6 +1667,10 @@ impl ChatSession {
                 for (i, sg) in self.subgoals.iter().enumerate() {
                     out.push(format!("  子条件 {}. {sg}", i + 1));
                 }
+                if !agent_active.is_empty() {
+                    out.push("Agent 目标库 (跨会话):".to_string());
+                    out.extend(agent_active);
+                }
                 out
             }
             "clear" => {
@@ -1651,22 +1678,55 @@ impl ChatSession {
                 self.goal = None;
                 self.subgoals.clear();
                 self.goal_paused = false;
-                let _ = self.save();
-                if had {
-                    vec!["✓ 目标已清除".to_string()]
-                } else {
-                    vec!["(本来就没有目标)".to_string()]
+                let mut out = Vec::new();
+                if let Some(id) = self.goal_commitment_id.take() {
+                    let mut store = load_store();
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64;
+                    if store.set_commitment_status(&id, CommitmentStatus::Dropped, now)
+                        && let Err(e) = persist(&store)
+                    {
+                        out.push(format!("✗ agent 目标库落盘失败: {e}"));
+                    }
                 }
-            }
-            "pause" => {
-                self.goal_paused = true;
                 let _ = self.save();
-                vec!["✓ 目标已暂停 (消息不再带它, /goal resume 恢复)".to_string()]
+                out.push(if had {
+                    "✓ 目标已清除 (agent 级目标已标记 dropped)".to_string()
+                } else {
+                    "(本来就没有目标)".to_string()
+                });
+                out
             }
-            "resume" => {
-                self.goal_paused = false;
+            "pause" | "resume" => {
+                let pausing = sub == "pause";
+                self.goal_paused = pausing;
+                let mut out = Vec::new();
+                if let Some(id) = self.goal_commitment_id.clone() {
+                    let mut store = load_store();
+                    let st = if pausing {
+                        CommitmentStatus::Paused
+                    } else {
+                        CommitmentStatus::Doing
+                    };
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64;
+                    if !store.set_commitment_status(&id, st, now) {
+                        out.push(format!("✗ agent 目标库中找不到 {id}"));
+                    } else if let Err(e) = persist(&store) {
+                        out.push(format!("✗ agent 目标库落盘失败: {e}"));
+                    }
+                }
                 let _ = self.save();
-                vec!["✓ 目标已恢复".to_string()]
+                out.push(if pausing {
+                    "✓ 目标已暂停 (会话 + agent 目标库, /goal resume 恢复)".to_string()
+                } else {
+                    "✓ 目标已恢复 (会话 + agent 目标库)".to_string()
+                });
+                out
             }
             "draft" | "gate" | "wait" | "unwait" => vec![format!(
                 "✗ /goal {sub} 没接 (goal 底座在本仓库是判定器, chat 里只有 text/show/pause/resume/clear)"
@@ -1674,8 +1734,35 @@ impl ChatSession {
             _ => {
                 self.goal = Some(t.to_string());
                 self.goal_paused = false;
+                let mut out = Vec::new();
+                let mut store = load_store();
+                // next_action 不允许空: 这里以目标文本本身作为下一步（与 web 侧口径一致）
+                match store.upsert_commitment(
+                    t,
+                    Horizon::Long,
+                    None,
+                    t,
+                    None,
+                    None,
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64,
+                ) {
+                    Ok((id, _)) => {
+                        self.goal_commitment_id = Some(id.clone());
+                        match persist(&store) {
+                            Ok(_) => out.push(format!(
+                                "✓ 目标已设定 (会话 + agent 目标库 {id}, 每轮消息都会带上): {}",
+                                head(t, 60)
+                            )),
+                            Err(e) => out.push(format!("✗ 目标已设但 agent 目标库落盘失败: {e}")),
+                        }
+                    }
+                    Err(e) => out.push(format!("✗ agent 目标库写入失败: {e}")),
+                }
                 let _ = self.save();
-                vec![format!("✓ 目标已设定 (每轮消息都会带上): {}", head(t, 60))]
+                out
             }
         }
     }
@@ -3539,6 +3626,7 @@ fn clone_of(s: &ChatSession) -> ChatSession {
         busy: s.busy,
         goal: s.goal.clone(),
         goal_paused: s.goal_paused,
+        goal_commitment_id: s.goal_commitment_id.clone(),
         subgoals: s.subgoals.clone(),
         loop_job: s.loop_job.clone(),
         memory_db_path: s.memory_db_path.clone(),
@@ -3998,6 +4086,22 @@ mod tests {
         let _ = run(&mut s, "/goal", "pause").await;
         let m2 = s.build_user_message("继续").unwrap();
         assert!(!m2.content.contains("【当前目标】"), "{}", m2.content);
+        cleanup(&s);
+    }
+
+    /// `/goal` 的会话字段随保存/加载往返（agent 级落盘由 belief.rs 单测覆盖, 这里不污染真实库）
+    #[tokio::test]
+    async fn goal_commitment_id_roundtrip() {
+        let mut s = sess();
+        s.goal = Some("完成项目验收".into());
+        s.goal_commitment_id = Some("c-test-1".into());
+        s.goal_paused = true;
+        s.save().unwrap();
+        let mut loaded = ChatSession::with_dir(&s.dir, "deepseek-chat", "test");
+        loaded.load_into(&s.id).unwrap();
+        assert_eq!(loaded.goal.as_deref(), Some("完成项目验收"));
+        assert_eq!(loaded.goal_commitment_id.as_deref(), Some("c-test-1"));
+        assert!(loaded.goal_paused);
         cleanup(&s);
     }
 
