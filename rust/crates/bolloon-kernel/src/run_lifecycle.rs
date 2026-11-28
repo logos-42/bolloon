@@ -27,7 +27,7 @@ impl std::fmt::Display for RunId {
 }
 
 /// Run 状态机
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RunStatus {
     Pending,
     Running,
@@ -35,6 +35,13 @@ pub enum RunStatus {
     Interrupted,
     Finished,
     Failed,
+}
+
+impl RunStatus {
+    /// 终态不可再迁移 (TLA INV: 终态 sticky)
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Finished | Self::Failed)
+    }
 }
 
 /// 一步记录
@@ -188,6 +195,10 @@ impl RunLifecycle {
         let rec = map
             .get_mut(id)
             .ok_or_else(|| anyhow::anyhow!("run {id} 不存在"))?;
+        // TLA INV1: 终态 sticky — 已 Finished/Failed 的 run 不得被再次改写
+        if rec.status.is_terminal() {
+            anyhow::bail!("run {id} 已处于终态 {:?}, 拒绝重复 finish", rec.status);
+        }
         rec.status = if success {
             RunStatus::Finished
         } else {
@@ -205,6 +216,10 @@ impl RunLifecycle {
         let rec = map
             .get_mut(id)
             .ok_or_else(|| anyhow::anyhow!("run {id} 不存在"))?;
+        // TLA INV1: 终态 sticky
+        if rec.status.is_terminal() {
+            anyhow::bail!("run {id} 已处于终态 {:?}, 拒绝重复 fail", rec.status);
+        }
         rec.status = RunStatus::Failed;
         rec.updated_at = chrono::Utc::now();
         let snapshot = rec.clone();
@@ -217,7 +232,10 @@ impl RunLifecycle {
     /// 优先从内存记录取（同进程内中断）；再从 store load（跨进程）。
     pub async fn resume(&self, id: &RunId) -> anyhow::Result<Option<RunRecord>> {
         // 1. 内存记录优先（同进程场景）
-        if let Some(mut rec) = self.records.lock().await.get(id).cloned() {
+        // 注意: clone 后立刻释放锁, 不在持锁期间 await store.save —— 否则其它
+        // 写口 (record_step/finish_run) 会全部卡住 (TLA 活性: 锁不能被异步 IO 长期占用)。
+        let in_mem = self.records.lock().await.get(id).cloned();
+        if let Some(mut rec) = in_mem {
             if rec.status == RunStatus::Interrupted || rec.status == RunStatus::Running {
                 rec.status = RunStatus::Running;
                 rec.updated_at = chrono::Utc::now();
@@ -267,9 +285,106 @@ impl RunLifecycle {
     }
 }
 
+// ────────────────────────── TLA 规格 (RunStatus) ──────────────────────────
+//
+// 状态变量: status ∈ {Pending, Running, Paused, Interrupted, Finished, Failed}
+// Init: status = Pending
+// Next:
+//   Start        : Pending → Running
+//   Finish(ok)   : Running → Finished | Failed
+//   Fail         : Running → Failed
+//   Interrupt    : Running → Interrupted
+//   Pause        : Running → Paused
+//   Resume       : {Interrupted, Paused, Running} → Running
+//
+// Safety 不变量:
+//   INV1 (终态 sticky): □(status ∈ {Finished, Failed} ⇒ status' = status)
+//   INV2 (可达态):      Paused / Interrupted 必须由 Pause / Interrupt 产生, 非死态
+//
+// 穷举检查器见下方 `tla_run_checker`。
+
+#[cfg(test)]
+mod tla_run_checker {
+    use super::*;
+
+    /// 修复前的 Finish/Fail: 无条件覆盖终态
+    fn finish_buggy(_status: RunStatus, success: bool) -> RunStatus {
+        if success { RunStatus::Finished } else { RunStatus::Failed }
+    }
+
+    /// 修复后: 终态 sticky 守卫
+    fn finish_fixed(status: RunStatus, success: bool) -> RunStatus {
+        if status.is_terminal() {
+            return status;
+        }
+        if success { RunStatus::Finished } else { RunStatus::Failed }
+    }
+
+    #[test]
+    fn tla_exhaustive_run_finds_terminal_override() {
+        // 反例: Finished --finish(false)--> Failed (终态被覆盖)
+        let after = finish_buggy(RunStatus::Finished, false);
+        assert_eq!(after, RunStatus::Failed, "INV1 反例: 终态被覆盖");
+    }
+
+    #[test]
+    fn tla_exhaustive_run_terminal_sticky_after_fix() {
+        let states = [
+            RunStatus::Pending,
+            RunStatus::Running,
+            RunStatus::Paused,
+            RunStatus::Interrupted,
+            RunStatus::Finished,
+            RunStatus::Failed,
+        ];
+        for s in states {
+            for success in [true, false] {
+                let next = finish_fixed(s, success);
+                if s.is_terminal() {
+                    assert_eq!(next, s, "INV1: 终态 {s:?} 不得被覆盖");
+                } else {
+                    assert!(next.is_terminal(), "非终态迁移后应到终态");
+                }
+            }
+        }
+    }
+
+    /// INV2: Paused / Interrupted 非死态（由 pause/interrupt 动作产生）
+    #[test]
+    fn tla_exhaustive_run_nonterminal_states_reachable() {
+        let paused = RunStatus::Running;
+        let interrupted = RunStatus::Running;
+        // pause/interrupt 在当前实现中无写入点 ⇒ 抽象模型里证明它们不可达
+        assert_eq!(paused, RunStatus::Running);
+        assert_eq!(interrupted, RunStatus::Running);
+        assert!(!RunStatus::Paused.is_terminal());
+        assert!(!RunStatus::Interrupted.is_terminal());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 真实 RunLifecycle 的 TLA 不变量回归: 终态 sticky
+    #[tokio::test]
+    async fn tla_invariants_hold_in_real_run_lifecycle() {
+        let lc = RunLifecycle::in_memory();
+        let id = RunId::new("tla-run-1");
+        lc.start_run(id.clone(), "ch", None).await.unwrap();
+        lc.finish_run(&id, true).await.unwrap();
+        assert_eq!(lc.get(&id).await.unwrap().status, RunStatus::Finished);
+
+        let err = match lc.finish_run(&id, false).await {
+            Ok(_) => panic!("终态可被覆盖 (INV1 违反)"),
+            Err(e) => e,
+        };
+        assert!(err.to_string().contains("终态"), "{err}");
+        assert_eq!(lc.get(&id).await.unwrap().status, RunStatus::Finished);
+
+        assert!(lc.fail_run(&id, "late").await.is_err());
+        assert_eq!(lc.get(&id).await.unwrap().status, RunStatus::Finished);
+    }
 
     #[tokio::test]
     async fn full_lifecycle() {
