@@ -453,20 +453,19 @@ impl Chrome {
     ///
     /// 六点 spinner + 加载内容在这行 (输入框的正上方); 文本与填充横线**不留空格**。
     /// 折叠栏已移到历史区 (横线上方 scrollback), 这里只留状态。
-    /// spinner 恒为六点; 颜文字独立于 spinner, 只在 Thinking 态每 6 帧作为文案调剂出现。
+    /// spinner 恒为六点; 颜文字独立于 spinner, 在 Thinking/Tool 态每 12 帧轮换一次作为调剂。
     fn status_line(&self) -> String {
         let cells = self.cells();
-        // 忙态: 六点 spinner + 加载内容 (颜文字可能作为 Thinking 文案的一部分)
+        // 忙态: 六点 spinner + 加载内容 (颜文字偶尔作为文案调剂, 不替换 spinner)
         if let Some(label) = self.busy_label() {
             let dot = crate::update_box::SIX_DOTS[self.anim % 6];
-            let text = match &self.activity {
-                Activity::Thinking { .. } if self.anim % 6 == 5 => {
-                    // 颜文字独立: 作为 Thinking 文案调剂, 不替换 spinner
-                    let face = crate::loading::LOADING_FRAMES
-                        [(self.anim / 6) % crate::loading::LOADING_FRAMES.len()];
-                    format!("{dot} {face} {label}")
-                }
-                _ => format!("{dot} {label}"),
+            let text = if self.anim % 12 == 11 {
+                // 颜文字独立: Thinking / Tool 都可能出, 多个轮换, 频率低于六点 spinner
+                let face = crate::loading::LOADING_FRAMES
+                    [(self.anim / 12) % crate::loading::LOADING_FRAMES.len()];
+                format!("{dot} {face} {label}")
+            } else {
+                format!("{dot} {label}")
             };
             let plain = crate::width::strip_ansi(&text);
             // 文本后直接接横线 (不留空格): `── ⠋ ... 42 字────`
@@ -1497,14 +1496,21 @@ mod tests {
             c.tick();
         }
         assert_eq!(seen, want, "spinner 恒为六点循环(颜文字不替换 spinner)");
-        // 第 6 帧的文案里额外带颜文字调剂
-        c.anim = 5;
+
+        // 颜文字调剂: 每 12 帧一次, Thinking 和 Tool 态都会出
+        c.anim = 11;
         let status = crate::width::strip_ansi(&c.render_block()[0]);
-        assert!(status.contains('('), "Thinking 第 6 帧带颜文字调剂: {status:?}");
-        assert!(status.contains('⠴'), "颜文字帧 spinner 仍是六点: {status:?}");
+        assert!(status.contains('('), "Thinking 第 12 帧带颜文字调剂: {status:?}");
+        assert!(status.contains('⠴'), "颜文字帧 spinner 仍是六点(11%6=5): {status:?}");
         c.anim = 6;
         let status = crate::width::strip_ansi(&c.render_block()[0]);
-        assert_eq!(status.chars().nth(3).unwrap(), want[0], "第 7 帧回到第一帧");
+        assert!(!status.contains('('), "第 7 帧无颜文字(12 帧才一次): {status:?}");
+
+        c.activity = Activity::Tool { name: "git_commit".into(), started: Instant::now() };
+        c.anim = 11;
+        let status = crate::width::strip_ansi(&c.render_block()[0]);
+        assert!(status.contains('('), "Tool 态也会出颜文字调剂: {status:?}");
+        assert!(status.contains("提交改动"), "工具动作文案仍在: {status:?}");
     }
 
     /// 忙时用户仍能打字: spinner 前置, 草稿与 `❯` 都不丢
