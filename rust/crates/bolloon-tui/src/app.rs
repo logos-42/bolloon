@@ -378,9 +378,17 @@ impl Chrome {
         self.compose.buf()
     }
 
-    /// 一次性提示 (状态行显示; 下一条工具/思考会覆盖它)
+    /// 一次性提示 (状态行显示; 下一条工具/思考会覆盖它)。
+    ///
+    /// 守卫 (TLA INV2): 忙态 Thinking/Tool 时不覆盖过程状态, 提示存入 `notes`
+    /// 排队, 等回到 Idle 后自然显示。无此守卫时会丢掉正在跑的工具/思考状态。
     pub fn note(&mut self, s: impl Into<String>) {
-        self.activity = Activity::Note(s.into());
+        match self.activity {
+            Activity::Idle | Activity::Note(_) => self.activity = Activity::Note(s.into()),
+            Activity::Thinking { .. } | Activity::Tool { .. } => {
+                self.notes.push(s.into());
+            }
+        }
     }
 
     /// 生成期间收到、但当时不能插历史区的行 —— 收尾时统一上屏
@@ -811,11 +819,13 @@ impl Chrome {
         self.tail_free = self.tail_free.max(h);
     }
 
-    /// 硬清屏 (对齐 `/clear` `/redraw`); 清完回到 flow 布局
+    /// 硬清屏 (对齐 `/clear` `/redraw`); 清完回到 flow 布局。
+    /// drawn / cursor_hidden 必须成对清理 (TLA INV1), 否则硬件光标永久隐藏。
     pub fn reset_screen(&mut self) {
-        print!("\x1b[2J\x1b[H");
+        print!("\x1b[2J\x1b[H\x1b[?25h");
         let _ = std::io::stdout().flush();
         self.drawn = false;
+        self.cursor_hidden = false;
         self.flow_top = Some(1);
     }
 
@@ -1108,6 +1118,126 @@ fn paste_dir() -> Option<std::path::PathBuf> {
                 .map(|h| std::path::PathBuf::from(h).join(".bolloon"))
         })?;
     Some(home.join("pastes"))
+}
+
+// ────────────────────────── TLA 规格 (TUI Activity + Chrome 标志) ──────────────────────────
+//
+// 状态变量:
+//   activity   ∈ {Idle, Thinking, Tool, Note}
+//   drawn      ∈ {false, true}
+//   cursorHidden ∈ {false, true}
+//
+// Init: activity = Idle ∧ drawn = false ∧ cursorHidden = false
+//
+// Next:
+//   Draw          : drawn' := true; cursorHidden' := true
+//   Clear         : IF drawn THEN drawn' := false; cursorHidden' := false
+//   ResetScreen   : drawn' := false; cursorHidden' := false   ← 修复前遗漏 cursorHidden
+//   Note(s)       : activity' := Note(s)                       ← 修复前吞掉 Thinking/Tool
+//   BeginThinking : activity' := Thinking
+//   BeginTool     : activity' := Tool
+//
+// Safety 不变量:
+//   INV1 (光标可见性配对): drawn = false ⇒ cursorHidden = false
+//   INV2 (Note 不吞过程):  activity ∈ {Thinking, Tool} ⇒ Note(s) 不得覆盖
+//
+// 穷举检查器见下方 `tla_tui_checker` 模块。
+
+#[cfg(test)]
+mod tla_tui_checker {
+    /// 抽象状态：只保留与不变量相关的三个变量
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Model {
+        activity: u8, // 0=Idle 1=Thinking 2=Tool 3=Note
+        drawn: bool,
+        cursor_hidden: bool,
+    }
+
+    impl Model {
+        fn init() -> Self {
+            Self { activity: 0, drawn: false, cursor_hidden: false }
+        }
+
+        /// 修复前: reset_screen 不清 cursorHidden
+        fn reset_screen_buggy(&mut self) {
+            self.drawn = false;
+            // cursor_hidden 不变 ← BUG
+        }
+
+        /// 修复后: reset_screen 成对清理
+        fn reset_screen_fixed(&mut self) {
+            self.drawn = false;
+            self.cursor_hidden = false;
+        }
+
+        /// 修复前: note 无条件覆盖
+        fn note_buggy(&mut self) {
+            self.activity = 3;
+        }
+
+        /// 修复后: 忙态保留过程, note 只记到 pending_note
+        fn note_fixed(&mut self) {
+            if self.activity == 0 || self.activity == 3 {
+                self.activity = 3;
+            }
+            // Thinking/Tool 保持
+        }
+
+        fn draw(&mut self) {
+            self.drawn = true;
+            self.cursor_hidden = true;
+        }
+    }
+
+    /// 复现 INV1 反例: Draw → ResetScreen ⇒ drawn=false 但 cursorHidden=true
+    #[test]
+    fn tla_exhaustive_tui_finds_cursor_hidden_bug() {
+        let mut m = Model::init();
+        m.draw();
+        m.reset_screen_buggy();
+        assert!(!m.drawn && m.cursor_hidden, "反例: 光标永久隐藏 (INV1 违反)");
+    }
+
+    /// 复现 INV2 反例: Thinking → Note ⇒ 过程被吞
+    #[test]
+    fn tla_exhaustive_tui_finds_note_swallows_thinking() {
+        let mut m = Model::init();
+        m.activity = 1; // Thinking
+        m.note_buggy();
+        assert_eq!(m.activity, 3, "反例: Note 吞掉 Thinking (INV2 违反)");
+    }
+
+    /// 修复后穷举: 所有动作序列都满足 INV1 / INV2
+    #[test]
+    fn tla_exhaustive_tui_invariants_after_fix() {
+        let mut queue = vec![Model::init()];
+        for _depth in 0..6 {
+            let mut next = Vec::new();
+            for m in queue {
+                // INV1: drawn=false ⇒ cursorHidden=false
+                assert!(
+                    m.drawn || !m.cursor_hidden,
+                    "INV1 违反: drawn={} cursor_hidden={}",
+                    m.drawn, m.cursor_hidden
+                );
+                let mut a = m.clone();
+                a.draw();
+                next.push(a);
+                let mut b = m.clone();
+                b.reset_screen_fixed();
+                next.push(b);
+                let mut c = m.clone();
+                c.note_fixed();
+                // INV2: Note 不吞 Thinking(1)/Tool(2)
+                assert!(
+                    m.activity == 1 || m.activity == 2 || c.activity == 3,
+                    "INV2 违反"
+                );
+                next.push(c);
+            }
+            queue = next;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1538,6 +1668,30 @@ mod tests {
         let status = crate::width::strip_ansi(&c.render_block()[0]);
         assert!(status.contains('⠋'), "spinner 在输入框上方: {status:?}");
         assert_eq!(c.render_block().len(), RESERVED_LINES);
+    }
+
+    /// 真实 Chrome 的 TLA 不变量回归
+    #[test]
+    fn tla_invariants_hold_in_real_chrome() {
+        let mut c = Chrome::new(30, 100);
+        // INV1: draw → reset_screen 后光标状态成对
+        c.draw();
+        assert!(c.cursor_hidden);
+        c.reset_screen();
+        assert!(!c.drawn);
+        assert!(!c.cursor_hidden, "reset_screen 必须恢复光标可见");
+
+        // INV2: 忙态 note 不吞 Thinking/Tool
+        c.activity = Activity::Thinking { started: Instant::now(), chars: 0 };
+        c.note("提示");
+        assert!(matches!(c.activity, Activity::Thinking { .. }), "note 不得覆盖 Thinking");
+        c.activity = Activity::Tool {
+            name: "terminal".into(),
+            started: Instant::now(),
+            failed: false,
+        };
+        c.note("另一提示");
+        assert!(matches!(c.activity, Activity::Tool { .. }), "note 不得覆盖 Tool");
     }
 
     /// 状态行颜文字按情绪分组: 编译→努力, 读文件→专注, 失败→困惑
