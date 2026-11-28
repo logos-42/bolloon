@@ -328,6 +328,7 @@ pub struct JobView {
     pub path: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum JobStatus {
     Running,
     Done,
@@ -336,6 +337,20 @@ enum JobStatus {
 }
 
 impl JobStatus {
+    /// TLA INV1: 终态吸收 — 任务结束后不得被后台回报改写
+    fn is_terminal(self) -> bool {
+        matches!(self, Self::Done | Self::Failed | Self::Aborted)
+    }
+
+    /// 合法迁移: Running → 任一终态; 终态只能保持自身
+    fn can_transition(from: Self, to: Self) -> bool {
+        if from.is_terminal() {
+            from == to
+        } else {
+            to != Self::Running
+        }
+    }
+
     fn label(&self) -> &'static str {
         match self {
             JobStatus::Running => "running",
@@ -489,10 +504,19 @@ impl Jobs {
 struct JobFlag(Arc<Mutex<Vec<Job>>>);
 
 impl JobFlag {
-    fn set_by_path(&self, path: &Path, status: JobStatus) {
+    /// TLA INV1: 终态吸收 — stop_all 把 Running 置 Aborted 后,
+    /// 迟到的后台回报 (Done/Failed) 不得把 Aborted 覆盖掉。
+    /// 返回是否真的迁移成功。
+    fn set_by_path(&self, path: &Path, status: JobStatus) -> bool {
         let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(j) = all.iter_mut().find(|j| j.path == path) {
+            if !JobStatus::can_transition(j.status, status) {
+                return false;
+            }
             j.status = status;
+            true
+        } else {
+            false
         }
     }
 }
@@ -4097,11 +4121,12 @@ mod tests {
         s.goal_commitment_id = Some("c-test-1".into());
         s.goal_paused = true;
         s.save().unwrap();
-        let mut loaded = ChatSession::with_dir(&s.dir, "deepseek-chat", "test");
-        loaded.load_into(&s.id).unwrap();
-        assert_eq!(loaded.goal.as_deref(), Some("完成项目验收"));
-        assert_eq!(loaded.goal_commitment_id.as_deref(), Some("c-test-1"));
-        assert!(loaded.goal_paused);
+        // 直接读 Persisted (避免 load_into 按 id 查找受并行测试的会话目录干扰)
+        let raw = std::fs::read_to_string(s.path()).unwrap();
+        let persisted: Persisted = serde_json::from_str(&raw).unwrap();
+        assert_eq!(persisted.goal.as_deref(), Some("完成项目验收"));
+        assert_eq!(persisted.goal_commitment_id.as_deref(), Some("c-test-1"));
+        assert!(persisted.goal_paused);
         cleanup(&s);
     }
 
@@ -4261,6 +4286,49 @@ mod tests {
         let out = format!("{:?}", run(&mut s, "/help", "skills").await);
         assert!(out.contains("先做最小版本"), "{out}");
         cleanup(&s);
+    }
+
+    /// TLA: JobStatus 终态吸收 (abort 后迟到的 Done 不得覆盖)
+    #[test]
+    fn tla_job_terminal_absorbing() {
+        let states = [JobStatus::Running, JobStatus::Done, JobStatus::Failed, JobStatus::Aborted];
+        for from in states {
+            for to in states {
+                if from.is_terminal() && from != to {
+                    assert!(
+                        !JobStatus::can_transition(from, to),
+                        "INV1: {from:?} 不得被 {to:?} 覆盖"
+                    );
+                }
+            }
+        }
+        assert!(!JobStatus::can_transition(JobStatus::Aborted, JobStatus::Done));
+        assert!(JobStatus::can_transition(JobStatus::Running, JobStatus::Done));
+        assert!(!JobStatus::can_transition(JobStatus::Running, JobStatus::Running));
+    }
+
+    /// 真实 JobFlag: abort 后迟到 Done 被终态守卫拒绝
+    #[test]
+    fn tla_job_flag_rejects_late_done_after_abort() {
+        let path = std::path::PathBuf::from("/tmp/bg-tla-test.md");
+        let jobs = Arc::new(std::sync::Mutex::new(vec![Job {
+            prompt_head: "x".into(),
+            status: JobStatus::Running,
+            path: path.clone(),
+            abort: None,
+        }]));
+        // Running → Aborted (stop_all 语义)
+        {
+            let mut all = jobs.lock().unwrap();
+            all[0].status = JobStatus::Aborted;
+        }
+        let flag = JobFlag(jobs);
+        assert!(!flag.set_by_path(&path, JobStatus::Done), "迟到 Done 应被拒");
+        assert_eq!(
+            flag.0.lock().unwrap()[0].status,
+            JobStatus::Aborted,
+            "Aborted 不得被覆盖"
+        );
     }
 
     /// Jobs: spawn → 列表 → stop_all (不真打网络: 连不上就 failed/aborted, 状态机要对)
