@@ -27,14 +27,15 @@
 //! ## 布局 (底部固定 composer, 帧 5 行, 索引 0 起)
 //!
 //! ```text
-//!   0  ── (｀・ω・´) Thinking · 3.2s ───────────────────────────────
-//!   1  ❯ 你可以看到 Rust 项目的 CLI 吗                      ← 输入 (恒 1 行, 无框)
+//!   0  ── [-] 工具调用 (3 步) ─────────────────────────────────────
+//!   1  ⠋ Thinking · 3.2s · 42 字                    ← 加载 + 输入 (恒 1 行, 无框)
 //!   2  ──────────────────────────────────────────────────────────
 //!   3  ◉ kimi-k3 · ctx 3k · ⚙ 0                      ▸ 会话语义标题
 //!   4  ◷ 9.5s · ↑ ≈108 t/s · ⏱ 12m 3s
 //! ```
 //!
-//! 三块固定区域: **运行状态行**(0) / **输入 composer**(1) / **模型与指标栏**(2-4)。
+//! 加载动画 (六点 `⠋⠙⠹⠸⠼⠴`, 100ms 一帧) 画在**输入行** tips 位: 忙时占住引导文案,
+//! 用户仍可打字 (spinner 前置, 草稿不丢); 状态行只留折叠栏 (工具/思考/子智能体过程)。
 //! 输入行**不加四边框** —— 一条水平分隔线就够 (边框多占两行, 窄屏上还最容易折行)。
 //! 输入恒 1 行: 高度一变下面所有固定行就整体位移 (用户看到的是"打字时底栏在跳");
 //! 多行缓冲只画**光标所在行**, 上下各有几行用 `…N行` 如实标注 (不假装看得到)。
@@ -94,9 +95,9 @@ pub struct TurnStats {
 pub enum Activity {
     /// 空闲: 显示键位提示
     Idle,
-    /// 模型在跑: 颜文字 + 秒表 (+ 已收到的字数, 0 = 还没开始吐字)
+    /// 模型在跑: 六点 spinner + 秒表 (+ 已收到的字数, 0 = 还没开始吐字)
     Thinking { started: Instant, chars: usize },
-    /// 工具在跑: 名字 + 秒表 (工具是**阻塞**的, 必须自己有 tick 驱动动画, 否则整个底栏冻住)
+    /// 工具在跑: 动作 + 工具名 + 秒表 (工具是**阻塞**的, 必须自己有 tick 驱动动画, 否则整个底栏冻住)
     Tool { name: String, started: Instant },
     /// 一次性提示 (中断/贴图/草稿/日志事件)
     Note(String),
@@ -448,12 +449,30 @@ impl Chrome {
         ]
     }
 
-    /// 运行状态行: `── (｀・ω・´) Thinking · 3.2s ────────────`
+    /// 运行状态行（输入框上方）: `── ⠋ Thinking · 3.2s · 12 字 ──────`
     ///
-    /// 左侧状态词, 右侧用分隔线填满 (与 Hermes 的 `── ⠸ Working… ────` 同构)。
-    /// 补全打开时这一行改成候选条 —— 不另开浮层, 行数不变。
+    /// 六点 spinner + 加载内容在这行 (输入框的正上方); 折叠栏接在后面。
+    /// 折叠栏/补全打开时仍在本行; 输入框只留 `❯ <草稿>`。
     fn status_line(&self) -> String {
         let cells = self.cells();
+        // 忙态: 六点 spinner + 加载内容 (process / subagent / 后台进程等由 busy_label 保留)
+        if let Some(label) = self.busy_label() {
+            let dot = crate::update_box::SIX_DOTS[self.anim % 6];
+            let mut text = format!("{dot} {label}");
+            if self.fold_tools.count() > 0 {
+                text.push_str(&format!("  {}", self.fold_tools.render(cells)[0]));
+            }
+            if self.fold_thought.count() > 0 {
+                text.push_str(&format!("  {}", self.fold_thought.render(cells)[0]));
+            }
+            let plain = crate::width::strip_ansi(&text);
+            let t = truncate_safe(&plain, cells.saturating_sub(6).max(4));
+            let fill = cells.saturating_sub(disp_width(&t) + 4).max(2);
+            return format!(
+                "{C_BORDER_BRIGHT}──{RESET} {C_WARN}{t}{RESET} {C_BORDER_BRIGHT}{}{RESET}",
+                "─".repeat(fill)
+            );
+        }
         let head: String = match (&self.compl, self.items.get(self.sel)) {
             (Some(_), Some(it)) => {
                 let hint = it.hint.clone().unwrap_or_default();
@@ -471,7 +490,11 @@ impl Chrome {
             }
             (Some(_), None) => format!("{C_ACCENT}→ 没有匹配候选 · Esc 关闭{RESET}"),
             (None, _) => match &self.activity {
-                Activity::Idle if self.fold_tools.count() > 0 || self.fold_thought.count() > 0 => {
+                // 加载动画已迁到输入框 (`composer_row`), 这里不再画 spinner ——
+                // 只留折叠栏 (工具/思考/子智能体等过程) 或键位提示, 避免两处重复。
+                Activity::Idle | Activity::Thinking { .. } | Activity::Tool { .. }
+                    if self.fold_tools.count() > 0 || self.fold_thought.count() > 0 =>
+                {
                     // 折叠栏: 本回合有工具/思考数据时替代提示文案; 点击整行切换
                     let mut segs = Vec::new();
                     if self.fold_tools.count() > 0 {
@@ -490,7 +513,7 @@ impl Chrome {
                         "─".repeat(fill)
                     )
                 }
-                Activity::Idle => {
+                Activity::Idle | Activity::Thinking { .. } | Activity::Tool { .. } => {
                     let text = if self.notes.is_empty() {
                         if self.hint.is_empty() {
                             crate::help::HINT.to_string()
@@ -501,25 +524,6 @@ impl Chrome {
                         self.notes.join(" · ")
                     };
                     format!("{C_DIM}{text}{RESET}")
-                }
-                Activity::Thinking { started, chars } => {
-                    let frames = crate::loading::LOADING_FRAMES;
-                    let kaomoji = frames[self.anim % frames.len()];
-                    let secs = started.elapsed().as_millis() as f64 / 1000.0;
-                    let label = crate::loading::shimmer("Thinking · 正在生成", self.anim);
-                    // 已吐字就给字数 (比"流式输出中"这句套话有用): 用户能看出模型在动
-                    let tail = if *chars > 0 {
-                        format!("· {secs:.1}s · {chars} 字")
-                    } else {
-                        format!("· {secs:.1}s · 等待首字")
-                    };
-                    format!("{C_WARN}{kaomoji}{RESET} {label} {C_DIM}{tail}{RESET}")
-                }
-                Activity::Tool { name, started } => {
-                    let frames = crate::loading::LOADING_FRAMES;
-                    let kaomoji = frames[self.anim % frames.len()];
-                    let secs = started.elapsed().as_millis() as f64 / 1000.0;
-                    format!("{C_WARN}{kaomoji}{RESET} {name} {C_DIM}· {secs:.1}s · 执行中{RESET}")
                 }
                 Activity::Note(n) => format!("{C_DIM}{n}{RESET}"),
             },
@@ -534,7 +538,38 @@ impl Chrome {
         )
     }
 
-    /// 输入行: `❯ <缓冲>`; 空缓冲显示引导文案, 有内容立刻消失
+    /// 忙态 (思考/工具) 的一行文案 —— 六点 spinner 画在输入框, 内容照旧保留:
+    /// 思考秒表/字数/步数、工具动作与工具名 (含 process / 子智能体)。
+    /// 空闲 / 一次性提示 (`Note`) 返回 None, 输入行回落到 `❯` + 引导文案。
+    fn busy_label(&self) -> Option<String> {
+        match &self.activity {
+            Activity::Thinking { started, chars } => {
+                let secs = started.elapsed().as_millis() as f64 / 1000.0;
+                // 已吐字就给字数 (比"流式输出中"这句套话有用): 用户能看出模型在动
+                let mut s = if *chars > 0 {
+                    format!("Thinking · {secs:.1}s · {chars} 字")
+                } else {
+                    format!("Thinking · {secs:.1}s · 等待首字")
+                };
+                let steps = self.fold_tools.count();
+                if steps > 0 {
+                    s.push_str(&format!(" · {steps} 步"));
+                }
+                Some(s)
+            }
+            Activity::Tool { name, started } => {
+                let secs = started.elapsed().as_millis() as f64 / 1000.0;
+                Some(format!(
+                    "{} · {secs:.1}s · 执行中",
+                    crate::trace::trace_label(name)
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// 输入行: 永远是 `❯ <缓冲>` (空闲显示引导文案)。
+    /// 加载动画在输入框上方 (status_line), 这里保持纯输入, 用户打字不受干扰。
     fn composer_row(&self) -> String {
         let cells = self.cells();
         if self.compose.buf().is_empty() {
@@ -1436,28 +1471,86 @@ mod tests {
         assert!(narrow.contains('m'), "模型永不丢: {narrow}");
     }
 
+    /// 加载动画: 六点在输入行 tips 位, 状态行不再重复 Thinking
     #[test]
-    fn thinking_activity_shows_kaomoji_and_elapsed() {
+    fn thinking_spinner_lives_in_the_composer_row() {
         let mut c = Chrome::new(30, 80);
         c.activity = Activity::Thinking {
             started: Instant::now(),
             chars: 0,
         };
-        let line = crate::width::strip_ansi(&c.status_line());
-        assert!(line.contains("Thinking"), "{line}");
-        assert!(line.contains('s'), "要有秒表: {line}");
-        assert!(line.contains("等待首字"), "还没吐字时如实说: {line}");
+        let status = crate::width::strip_ansi(&c.render_block()[0]);
+        assert!(status.contains('⠋'), "六点 spinner 在输入框上方: {status:?}");
+        assert!(status.contains("──"), "状态行保留起头线: {status:?}");
+        assert!(status.contains("Thinking"), "{status}");
+        assert!(status.contains("等待首字"), "还没吐字时如实说: {status}");
+
+        let input = crate::width::strip_ansi(&c.render_block()[1]);
+        assert!(input.starts_with("❯ "), "输入框保持纯输入: {input:?}");
+        assert!(!input.contains("Thinking"), "输入框不该有加载文案: {input:?}");
 
         c.activity = Activity::Thinking {
             started: Instant::now(),
             chars: 42,
         };
-        let line = crate::width::strip_ansi(&c.status_line());
-        assert!(line.contains("42 字"), "有字数就报字数: {line}");
-        assert!(
-            line.starts_with("──"),
-            "状态行要有 Hermes 那种起头线: {line}"
-        );
+        let status = crate::width::strip_ansi(&c.render_block()[0]);
+        assert!(status.contains("42 字"), "有字数就报字数: {status}");
+    }
+
+    /// 六点逐帧循环: 6 帧 100ms, 第 7 帧回到第一帧
+    #[test]
+    fn six_dot_spinner_cycles_every_tick() {
+        let mut c = Chrome::new(30, 80);
+        c.activity = Activity::Thinking {
+            started: Instant::now(),
+            chars: 0,
+        };
+        let want: Vec<char> = crate::update_box::SIX_DOTS
+            .iter()
+            .map(|s| s.chars().next().unwrap())
+            .collect();
+        let mut seen = Vec::new();
+        for _ in 0..want.len() {
+            let status = crate::width::strip_ansi(&c.render_block()[0]);
+            // 状态行以 "── " 起头, 第 4 个字符是 spinner
+            seen.push(status.chars().nth(3).unwrap());
+            c.tick();
+        }
+        assert_eq!(seen, want, "六帧逐字循环(输入框上方状态行)");
+        let status = crate::width::strip_ansi(&c.render_block()[0]);
+        assert_eq!(status.chars().nth(3).unwrap(), want[0], "第 7 帧回到第一帧");
+    }
+
+    /// 忙时用户仍能打字: spinner 前置, 草稿与 `❯` 都不丢
+    #[test]
+    fn busy_composer_keeps_typed_draft() {
+        let mut c = Chrome::new(30, 80);
+        c.activity = Activity::Thinking {
+            started: Instant::now(),
+            chars: 0,
+        };
+        c.set_input("继续写");
+        let input = crate::width::strip_ansi(&c.render_block()[1]);
+        assert!(input.starts_with("❯ 继续写"), "输入框纯输入, 草稿不丢: {input:?}");
+        let status = crate::width::strip_ansi(&c.render_block()[0]);
+        assert!(status.contains('⠋'), "spinner 在输入框上方: {status:?}");
+        assert_eq!(c.render_block().len(), RESERVED_LINES);
+    }
+
+    /// 工具期保留动作与工具名 (process / 子智能体等过程不丢)
+    #[test]
+    fn tool_activity_shows_action_above_composer() {
+        let mut c = Chrome::new(30, 100);
+        c.activity = Activity::Tool {
+            name: "process".into(),
+            started: Instant::now(),
+        };
+        let status = crate::width::strip_ansi(&c.render_block()[0]);
+        assert!(status.contains('⠋'), "{status:?}");
+        assert!(status.contains("管后台进程/服务"), "工具动作要保留: {status:?}");
+        assert!(status.contains("process"), "工具名要保留: {status:?}");
+        let input = crate::width::strip_ansi(&c.render_block()[1]);
+        assert!(input.starts_with("❯ "), "输入框保持纯输入: {input:?}");
     }
 
     /// 空输入给引导文案, 有内容立刻消失
