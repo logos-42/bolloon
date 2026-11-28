@@ -2897,6 +2897,7 @@ impl<'a> bolloon_agent::kernel_loop::LoopObserver for CliObserver<'a> {
         ui.chrome.activity = tui::Activity::Tool {
             name: call.name.clone(),
             started: std::time::Instant::now(),
+            failed: false,
         };
         ui.chrome.draw();
     }
@@ -2943,6 +2944,12 @@ impl<'a> bolloon_agent::kernel_loop::LoopObserver for CliObserver<'a> {
         });
         // 工具结束: 加载行回到思考态 (秒表沿用本回合起点, 字数不倒退)
         let mut ui = self.ui.lock().await;
+        if !ok {
+            // 失败结果 → 状态行颜文字切到「困惑」组 (保留工具名/动作)
+            if let tui::Activity::Tool { failed, .. } = &mut ui.chrome.activity {
+                *failed = true;
+            }
+        }
         if ui.full {
             let chars = self.prev_chars.load(std::sync::atomic::Ordering::Relaxed);
             ui.chrome.activity = tui::Activity::Thinking {

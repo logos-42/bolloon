@@ -196,6 +196,56 @@ pub fn describe_tool_call(name: &str) -> &'static str {
     ""
 }
 
+/// 工具情绪分类 —— 决定状态行颜文字用哪一组（与动作短语独立）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Emotion {
+    /// 编译 / 跑命令 / 写代码
+    Effort,
+    /// 读文件 / 检索 / 读文档
+    Focused,
+    /// 默认（友善）
+    Friendly,
+}
+
+/// 工具名 → 情绪（顺序即优先级；按动作语义，不照搬工具名）
+pub fn emotion_for(name: &str) -> Emotion {
+    let n = name.trim().to_lowercase();
+    if matches!(
+        n.as_str(),
+        "terminal"
+            | "execute_code"
+            | "tsc_check"
+            | "vitest_run"
+            | "npm_run"
+            | "cargo_check"
+            | "cargo_test"
+            | "build"
+            | "compile"
+    ) || n.starts_with("write_")
+        || n.starts_with("edit_")
+        || n == "patch"
+    {
+        Emotion::Effort
+    } else if matches!(
+        n.as_str(),
+        "read_file"
+            | "read_document"
+            | "read_directory"
+            | "list_files"
+            | "grep_files"
+            | "glob_files"
+            | "search_files"
+            | "memory_recall"
+            | "memory_search"
+            | "read_skill"
+            | "list_skills"
+    ) {
+        Emotion::Focused
+    } else {
+        Emotion::Friendly
+    }
+}
+
 /** 渲染成工具行文字 (认不出就用工具名本身, **绝不显示空白** ✓) */
 pub fn trace_label(name: &str) -> String {
     let d = describe_tool_call(name);
@@ -311,6 +361,16 @@ mod tests {
         assert_eq!(describe_tool_call("read_skill"), "📚 读技能");
         assert_eq!(describe_tool_call("wallet_balance"), "链上/钱包操作"); // 前缀
         assert_eq!(describe_tool_call("TODO_list"), "理计划/待办"); // 忽略大小写前缀
+    }
+
+    #[test]
+    fn emotion_for_tool_names() {
+        assert_eq!(emotion_for("terminal"), Emotion::Effort);
+        assert_eq!(emotion_for("tsc_check"), Emotion::Effort);
+        assert_eq!(emotion_for("edit_file"), Emotion::Effort);
+        assert_eq!(emotion_for("read_file"), Emotion::Focused);
+        assert_eq!(emotion_for("grep_files"), Emotion::Focused);
+        assert_eq!(emotion_for("git_push"), Emotion::Friendly);
     }
 
     #[test]

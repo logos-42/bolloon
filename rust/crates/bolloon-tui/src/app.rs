@@ -98,7 +98,8 @@ pub enum Activity {
     /// 模型在跑: 六点 spinner + 秒表 (+ 已收到的字数, 0 = 还没开始吐字)
     Thinking { started: Instant, chars: usize },
     /// 工具在跑: 动作 + 工具名 + 秒表 (工具是**阻塞**的, 必须自己有 tick 驱动动画, 否则整个底栏冻住)
-    Tool { name: String, started: Instant },
+    /// `failed` = 最近一次工具结果是否失败 (决定颜文字用「困惑」组)
+    Tool { name: String, started: Instant, failed: bool },
     /// 一次性提示 (中断/贴图/草稿/日志事件)
     Note(String),
 }
@@ -460,9 +461,19 @@ impl Chrome {
         if let Some(label) = self.busy_label() {
             let dot = crate::update_box::SIX_DOTS[self.anim % 6];
             let text = if self.anim % 12 == 11 {
-                // 颜文字独立: Thinking / Tool 都可能出, 多个轮换, 频率低于六点 spinner
-                let face = crate::loading::LOADING_FRAMES
-                    [(self.anim / 12) % crate::loading::LOADING_FRAMES.len()];
+                // 颜文字独立: 按状态/工具名选情绪组, 每 12 帧一次, 不替换 spinner
+                use crate::loading::emotion;
+                use crate::trace::Emotion;
+                let pool: &[&str] = match &self.activity {
+                    Activity::Tool { failed: true, .. } => emotion::CONFUSED,
+                    Activity::Tool { name, .. } => match crate::trace::emotion_for(name) {
+                        Emotion::Effort => emotion::EFFORT,
+                        Emotion::Focused => emotion::FOCUSED,
+                        Emotion::Friendly => emotion::FRIENDLY,
+                    },
+                    _ => emotion::THINKING,
+                };
+                let face = pool[(self.anim / 12) % pool.len()];
                 format!("{dot} {face} {label}")
             } else {
                 format!("{dot} {label}")
@@ -539,7 +550,7 @@ impl Chrome {
                 }
                 Some(s)
             }
-            Activity::Tool { name, started } => {
+            Activity::Tool { name, started, .. } => {
                 let secs = started.elapsed().as_millis() as f64 / 1000.0;
                 Some(format!(
                     "{} · {secs:.1}s · 执行中",
@@ -1506,7 +1517,7 @@ mod tests {
         let status = crate::width::strip_ansi(&c.render_block()[0]);
         assert!(!status.contains('('), "第 7 帧无颜文字(12 帧才一次): {status:?}");
 
-        c.activity = Activity::Tool { name: "git_commit".into(), started: Instant::now() };
+        c.activity = Activity::Tool { name: "git_commit".into(), started: Instant::now(), failed: false };
         c.anim = 11;
         let status = crate::width::strip_ansi(&c.render_block()[0]);
         assert!(status.contains('('), "Tool 态也会出颜文字调剂: {status:?}");
@@ -1529,6 +1540,48 @@ mod tests {
         assert_eq!(c.render_block().len(), RESERVED_LINES);
     }
 
+    /// 状态行颜文字按情绪分组: 编译→努力, 读文件→专注, 失败→困惑
+    #[test]
+    fn emotion_faces_match_tool_kind() {
+        let mut c = Chrome::new(30, 120);
+        // 编译/跑命令 → 努力组 (含 ᕙ 或 ง)
+        c.activity = Activity::Tool {
+            name: "terminal".into(),
+            started: Instant::now(),
+            failed: false,
+        };
+        c.anim = 11;
+        let effort = crate::width::strip_ansi(&c.render_block()[0]);
+        assert!(
+            effort.contains('ᕙ') || effort.contains('ง'),
+            "努力组颜文字: {effort:?}"
+        );
+
+        // 读文件 → 专注组
+        c.activity = Activity::Tool {
+            name: "read_file".into(),
+            started: Instant::now(),
+            failed: false,
+        };
+        let focused = crate::width::strip_ansi(&c.render_block()[0]);
+        assert!(
+            focused.contains('◉') || focused.contains('٩') || focused.contains('⌐'),
+            "专注组颜文字: {focused:?}"
+        );
+
+        // 失败 → 困惑组
+        c.activity = Activity::Tool {
+            name: "terminal".into(),
+            started: Instant::now(),
+            failed: true,
+        };
+        let confused = crate::width::strip_ansi(&c.render_block()[0]);
+        assert!(
+            confused.contains('ﾟ') || confused.contains('⊙') || confused.contains('눈'),
+            "困惑组颜文字: {confused:?}"
+        );
+    }
+
     /// 工具期保留动作与工具名 (process / 子智能体等过程不丢)
     #[test]
     fn tool_activity_shows_action_above_composer() {
@@ -1536,6 +1589,7 @@ mod tests {
         c.activity = Activity::Tool {
             name: "process".into(),
             started: Instant::now(),
+            failed: false,
         };
         let status = crate::width::strip_ansi(&c.render_block()[0]);
         assert!(status.contains('⠋'), "{status:?}");
