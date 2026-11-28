@@ -31,14 +31,54 @@ pub enum UpdateError {
     BadVersion(String),
 }
 
+/// 检查状态 enum (TLA: 只有两种取值, 消除字符串标志位的任意形状)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateStatus {
+    Ok,
+    /// 源不可达/无网络 (附带原因)
+    Unknown(String),
+}
+
+impl UpdateStatus {
+    pub fn is_ok(&self) -> bool {
+        matches!(self, Self::Ok)
+    }
+
+    pub fn as_str(&self) -> String {
+        match self {
+            Self::Ok => "ok".into(),
+            Self::Unknown(e) => format!("unknown ({e})"),
+        }
+    }
+}
+
+// 保持既有 JSON 字符串形状, 前端零改动
+impl Serialize for UpdateStatus {
+    fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
+        ser.serialize_str(&self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for UpdateStatus {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(de)?;
+        if s == "ok" {
+            Ok(Self::Ok)
+        } else if let Some(rest) = s.strip_prefix("unknown (").and_then(|r| r.strip_suffix(')')) {
+            Ok(Self::Unknown(rest.to_string()))
+        } else {
+            Ok(Self::Unknown(s))
+        }
+    }
+}
+
 /// 更新信息
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UpdateInfo {
     pub current: String,
     pub latest: String,
     pub update_available: bool,
-    /// 检查状态: ok | unknown (无网络/源不可达)
-    pub status: String,
+    pub status: UpdateStatus,
     pub notes: Option<String>,
 }
 
@@ -85,7 +125,7 @@ pub fn check_with(source: &dyn UpdateSource, current: &str) -> UpdateInfo {
                 current: current.into(),
                 latest,
                 update_available: avail,
-                status: "ok".into(),
+                status: UpdateStatus::Ok,
                 notes: source.notes(),
             }
         }
@@ -93,7 +133,7 @@ pub fn check_with(source: &dyn UpdateSource, current: &str) -> UpdateInfo {
             current: current.into(),
             latest: String::new(),
             update_available: false,
-            status: format!("unknown ({e})"),
+            status: UpdateStatus::Unknown(e),
             notes: None,
         },
     }
@@ -219,6 +259,29 @@ mod tests {
         assert!(update_available("0.6.10", "v0.6.11").unwrap());
     }
 
+    /// TLA: status 两态穷举 + JSON 字符串形状兼容 (前端零改动)
+    #[test]
+    fn tla_update_status_two_states_and_json_shape() {
+        let ok = UpdateStatus::Ok;
+        let unknown = UpdateStatus::Unknown("net down".into());
+        assert!(ok.is_ok());
+        assert!(!unknown.is_ok());
+        assert_eq!(ok.as_str(), "ok");
+        assert_eq!(unknown.as_str(), "unknown (net down)");
+
+        // 序列化仍是字符串 (不是对象/枚举标签)
+        assert_eq!(serde_json::to_string(&ok).unwrap(), "\"ok\"");
+        assert_eq!(
+            serde_json::to_string(&unknown).unwrap(),
+            "\"unknown (net down)\""
+        );
+        // 反序列化往返
+        assert_eq!(
+            serde_json::from_str::<UpdateStatus>("\"unknown (net down)\"").unwrap(),
+            unknown
+        );
+    }
+
     #[test]
     fn check_no_update_means_hidden() {
         // 同版本 → update_available=false ⇒ **UI/CLI 不显示提示的前置**
@@ -228,7 +291,7 @@ mod tests {
         };
         let info = check(&src);
         assert!(!info.update_available);
-        assert_eq!(info.status, "ok");
+        assert_eq!(info.status, UpdateStatus::Ok);
         assert_eq!(info.current, CURRENT_VERSION);
     }
 
@@ -254,7 +317,8 @@ mod tests {
         };
         let info = check(&src);
         assert!(!info.update_available);
-        assert!(info.status.starts_with("unknown"), "{}", info.status);
+        assert!(!info.status.is_ok(), "{:?}", info.status);
+        assert!(info.status.as_str().starts_with("unknown"));
         assert!(info.latest.is_empty());
     }
 

@@ -88,10 +88,10 @@ async fn do_check_update(_call: ToolCall) -> ToolResult {
                 .map(|n| format!("\n说明: {n}"))
                 .unwrap_or_default()
         )
-    } else if info.status == "ok" {
+    } else if info.status.is_ok() {
         format!("已是最新 ({}), 无可用更新", info.current)
     } else {
-        format!("更新检查失败 ({}): {}", info.status, info.current)
+        format!("更新检查失败 ({}): {}", info.status.as_str(), info.current)
     };
     ToolResult {
         ok: true,

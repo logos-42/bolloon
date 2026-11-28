@@ -294,11 +294,18 @@ impl DualArbiter {
                         .map(|b| b.fence)
                         .unwrap_or(FencingToken(0));
                     let mut f = self.local_fence.lock().await;
-                    let base = f.0.max(peer_fence.0);
-                    *f = FencingToken(base + 1);
+                    // TLA 幂等: 若本地 fence 已高于对端最后已知 fence, 说明本核已接管过,
+                    // 不再重复 bump (旧实现每次 should_takeover 都 +1, fence 无界增长)。
+                    let already_taken_over = f.0 > peer_fence.0;
+                    if !already_taken_over {
+                        let base = f.0.max(peer_fence.0);
+                        *f = FencingToken(base + 1);
+                    }
                     TakeoverDecision {
                         takeover: true,
-                        reason: if health == PeerHealth::Stale {
+                        reason: if already_taken_over {
+                            "already-taken-over"
+                        } else if health == PeerHealth::Stale {
                             "peer-stale"
                         } else {
                             "peer-absent"
@@ -620,6 +627,32 @@ mod tests {
         // 对端活着但过载 → 不接管 (P3), 先本地降级
         assert!(!d.takeover);
         assert_eq!(d.reason, "peer-overloaded-defer");
+    }
+
+    /// TLA: 接管幂等 — 持续 Stale 时 fence 不无界增长
+    #[tokio::test]
+    async fn tla_takeover_is_idempotent() {
+        let a = DualArbiter::new(
+            CoreId::A,
+            Duration::from_millis(10),
+            Duration::from_millis(10),
+            200,
+        );
+        let f0 = a.cur_fence().await;
+        // 无对端心跳 ⇒ Unknown, 等确认窗
+        // 第一次调用只建立 stale_since; 再等确认窗后才真的接管
+        let _warm = a.should_takeover(Instant::now()).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let d1 = a.should_takeover(Instant::now()).await;
+        assert!(d1.takeover, "确认窗后首次接管应触发: {:?}", d1.reason);
+        let f1 = a.cur_fence().await;
+        assert!(f1.0 > f0.0, "首次接管应 bump");
+
+        let d2 = a.should_takeover(Instant::now()).await;
+        assert!(d2.takeover);
+        let f2 = a.cur_fence().await;
+        assert_eq!(f2.0, f1.0, "再次接管不得重复 bump (幂等)");
+        assert_eq!(d2.reason, "already-taken-over");
     }
 
     #[tokio::test]

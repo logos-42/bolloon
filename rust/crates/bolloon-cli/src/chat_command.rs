@@ -261,6 +261,17 @@ pub enum BusyMode {
 }
 
 impl BusyMode {
+    /// 调度是否暂停 (Interrupt 是暂停态, 可随时恢复 —— 不是终态)
+    pub fn is_paused(self) -> bool {
+        self == Self::Interrupt
+    }
+
+    /// TLA: 用户偏好旋钮 — 任意模式可互切, 自迁移视为 no-op。
+    /// 这个表让「哪些切换合法」显式化, 避免将来加模式时漏判。
+    pub fn can_transition(_from: Self, _to: Self) -> bool {
+        true
+    }
+
     pub fn parse(s: &str) -> Option<BusyMode> {
         match s.trim().to_lowercase().as_str() {
             "queue" => Some(BusyMode::Queue),
@@ -1400,8 +1411,19 @@ impl ChatSession {
         }
         match BusyMode::parse(t) {
             Some(m) => {
+                // TLA: 显式迁移守卫 + 自迁移 no-op (不重复落盘)
+                if !BusyMode::can_transition(self.busy, m) {
+                    return vec![format!("✗ 非法调度迁移: {} → {}", self.busy.label(), m.label())];
+                }
+                if self.busy == m {
+                    return vec![format!("（已经是 {}，无需切换）", m.label())];
+                }
+                let prev = self.busy;
                 self.busy = m;
-                let _ = self.save();
+                if let Err(e) = self.save() {
+                    self.busy = prev; // 落盘失败 ⇒ 回滚内存, 与磁盘保持一致
+                    return vec![format!("✗ 调度切换落盘失败: {e} (已回滚)")];
+                }
                 vec![format!("✓ 忙时调度已切到 {}", m.label())]
             }
             None => vec!["用法: /busy [queue|steer|interrupt|status]".to_string()],
@@ -4152,6 +4174,22 @@ mod tests {
         assert_eq!(persisted.goal_commitment_id.as_deref(), Some("c-test-1"));
         assert!(persisted.goal_paused);
         cleanup(&s);
+    }
+
+    /// TLA: BusyMode 迁移表穷举 + Interrupt 是暂停态不是终态
+    #[test]
+    fn tla_busy_mode_transition_table() {
+        let modes = [BusyMode::Steer, BusyMode::Queue, BusyMode::Interrupt];
+        for from in modes {
+            for to in modes {
+                assert!(BusyMode::can_transition(from, to), "{from:?} → {to:?} 应合法");
+            }
+        }
+        assert!(BusyMode::Interrupt.is_paused());
+        assert!(!BusyMode::Steer.is_paused());
+        assert!(!BusyMode::Queue.is_paused());
+        // Interrupt → Steer 可恢复 (不是终态吸收)
+        assert!(BusyMode::can_transition(BusyMode::Interrupt, BusyMode::Steer));
     }
 
     /// `/queue` 全套: 排队/列表/编辑/移动/删除/清空

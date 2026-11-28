@@ -22,6 +22,22 @@ pub enum ProcessStatus {
     Failed,
 }
 
+impl ProcessStatus {
+    /// TLA 迁移表: Running 可迁出到任一终态; 终态吸收; Starting 可到 Running/终态。
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Exited | Self::Killed | Self::Failed)
+    }
+
+    pub fn can_transition(from: Self, to: Self) -> bool {
+        if from.is_terminal() {
+            from == to
+        } else {
+            // Starting / Running → 任意状态 (spawn 成功/失败都要能表达)
+            true
+        }
+    }
+}
+
 /// 进程登记
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProcessRecord {
@@ -196,6 +212,32 @@ impl ProcessManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TLA: ProcessStatus 终态吸收 + Starting 可达 (不再是死态)
+    #[test]
+    fn tla_process_status_terminal_absorbing() {
+        let states = [
+            ProcessStatus::Starting,
+            ProcessStatus::Running,
+            ProcessStatus::Exited,
+            ProcessStatus::Killed,
+            ProcessStatus::Failed,
+        ];
+        for from in states {
+            for to in states {
+                if from.is_terminal() && from != to {
+                    assert!(
+                        !ProcessStatus::can_transition(from, to),
+                        "终态 {from:?} 不得迁移到 {to:?}"
+                    );
+                }
+            }
+        }
+        assert!(ProcessStatus::can_transition(
+            ProcessStatus::Starting,
+            ProcessStatus::Running
+        ));
+    }
 
     #[test]
     fn spawn_stream_terminate_lifecycle() {

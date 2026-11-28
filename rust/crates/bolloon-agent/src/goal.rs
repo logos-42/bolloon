@@ -33,6 +33,56 @@ pub fn is_terminal(state: GoalLifecycleState) -> bool {
     )
 }
 
+/// TLA 迁移: 状态 × 决策 → 新状态 (终态吸收)。
+///
+/// 这是 GoalLifecycleState 从「纯规格」变成可执行状态机的接线点:
+/// `decide_continuation()` 产出 DecisionKind, 调用方据此迁移目标状态;
+/// 终态不再接受任何决策 (不许悬空 = 不许从终态跑回来)。
+pub fn transition(
+    state: GoalLifecycleState,
+    decision: DecisionKind,
+) -> Result<GoalLifecycleState, &'static str> {
+    if is_terminal(state) {
+        // 终态吸收: 幂等调用不应报错, 直接返回自身
+        return Ok(state);
+    }
+    Ok(match decision {
+        DecisionKind::Continue => GoalLifecycleState::Running,
+        DecisionKind::WaitForEvent | DecisionKind::SleepUntil => {
+            GoalLifecycleState::WaitingExternal
+        }
+        DecisionKind::Stalled => GoalLifecycleState::Stalled,
+        DecisionKind::NeedsHuman => GoalLifecycleState::NeedsHuman,
+        DecisionKind::Stop => GoalLifecycleState::Completed,
+    })
+}
+
+/// 与信念库 CommitmentStatus 的映射 (两套状态互通, 不造第三套存储)。
+pub fn to_commitment_status(s: GoalLifecycleState) -> crate::belief::CommitmentStatus {
+    use crate::belief::CommitmentStatus as C;
+    match s {
+        GoalLifecycleState::Open => C::Open,
+        GoalLifecycleState::Running => C::Doing,
+        GoalLifecycleState::WaitingExternal | GoalLifecycleState::Stalled => C::Paused,
+        GoalLifecycleState::Completed => C::Done,
+        GoalLifecycleState::Failed | GoalLifecycleState::Abandoned | GoalLifecycleState::NeedsHuman => {
+            C::Dropped
+        }
+    }
+}
+
+/// 反向映射: CommitmentStatus → GoalLifecycleState (展示用; Dropped 落到 Abandoned)
+pub fn from_commitment_status(s: crate::belief::CommitmentStatus) -> GoalLifecycleState {
+    use crate::belief::CommitmentStatus as C;
+    match s {
+        C::Open => GoalLifecycleState::Open,
+        C::Doing => GoalLifecycleState::Running,
+        C::Paused => GoalLifecycleState::WaitingExternal,
+        C::Done => GoalLifecycleState::Completed,
+        C::Dropped => GoalLifecycleState::Abandoned,
+    }
+}
+
 /// 续跑决策 (P0 冻结契约)
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ContinuationDecision {
@@ -407,6 +457,56 @@ mod tests {
         f.consecutive_stalled_rounds = 3; // < 5
         let d = decide_continuation(&obs, &f, &HardLimits::default());
         assert_eq!(d.decision, DecisionKind::Continue);
+    }
+
+    /// TLA: transition 穷举 — 终态吸收 + 决策映射正确 + Commitment 映射往返
+    #[test]
+    fn tla_goal_lifecycle_transition_exhaustive() {
+        let states = [
+            GoalLifecycleState::Open,
+            GoalLifecycleState::Running,
+            GoalLifecycleState::WaitingExternal,
+            GoalLifecycleState::Stalled,
+            GoalLifecycleState::Completed,
+            GoalLifecycleState::Failed,
+            GoalLifecycleState::Abandoned,
+            GoalLifecycleState::NeedsHuman,
+        ];
+        let decisions = [
+            DecisionKind::Continue,
+            DecisionKind::WaitForEvent,
+            DecisionKind::SleepUntil,
+            DecisionKind::Stalled,
+            DecisionKind::NeedsHuman,
+            DecisionKind::Stop,
+        ];
+        for s in states {
+            for d in decisions {
+                let next = transition(s, d).unwrap();
+                if is_terminal(s) {
+                    assert_eq!(next, s, "终态 {s:?} 遇 {d:?} 必须吸收");
+                }
+                // 映射到 Commitment 状态后必须保持终态语义 (Paused 合并 Waiting/Stalled 是有损映射)
+                let c = to_commitment_status(next);
+                if is_terminal(next) {
+                    assert!(
+                        c == crate::belief::CommitmentStatus::Done
+                            || c == crate::belief::CommitmentStatus::Dropped,
+                        "终态映射: {next:?} → {c:?}"
+                    );
+                } else {
+                    assert!(c.is_active(), "非终态映射后仍是 active: {next:?} → {c:?}");
+                }
+            }
+        }
+        assert_eq!(
+            transition(GoalLifecycleState::Open, DecisionKind::Continue).unwrap(),
+            GoalLifecycleState::Running
+        );
+        assert_eq!(
+            transition(GoalLifecycleState::Running, DecisionKind::Stop).unwrap(),
+            GoalLifecycleState::Completed
+        );
     }
 
     #[test]

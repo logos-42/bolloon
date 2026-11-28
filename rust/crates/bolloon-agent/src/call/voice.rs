@@ -75,11 +75,9 @@ impl WhisperAsr {
         let pcm16k = super::audio::resample(&mono, 16000);
         let dir = std::env::temp_dir().join("bolloon-voice");
         std::fs::create_dir_all(&dir).map_err(|e| format!("建临时目录失败: {e}"))?;
-        let wav = dir.join(format!(
-            "asr-{}-{}.wav",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-        ));
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let wav = dir.join(format!("asr-{}-{seq}.wav", std::process::id()));
         std::fs::write(&wav, super::audio::encode_wav(&pcm16k))
             .map_err(|e| format!("写 WAV 失败: {e}"))?;
 
@@ -186,11 +184,10 @@ impl MacSayTts {
         }
         let dir = std::env::temp_dir().join("bolloon-voice");
         std::fs::create_dir_all(&dir).map_err(|e| format!("建临时目录失败: {e}"))?;
-        let wav = dir.join(format!(
-            "tts-{}-{}.wav",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-        ));
+        // 用原子序号保证并发唯一 (nanos_opt 可能为 None⇒0, 两个 say 会撞名)
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let wav = dir.join(format!("tts-{}-{seq}.wav", std::process::id()));
 
         let mut cmd = std::process::Command::new("/usr/bin/say");
         cmd.arg("-o").arg(&wav).arg("--data-format=LEI16@16000");
