@@ -4074,81 +4074,140 @@ fn update_tip() -> Option<String> {
     }
 }
 
+/// 更新环境：CLI 走 npm 正式版；Tauri App 走已验签包。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpdateEnv {
+    Cli,
+    TauriApp,
+}
+
+/// 纯函数：按可执行文件判断环境（`.app/Contents/` = Tauri bundle）
+fn detect_update_env(exe: &std::path::Path) -> UpdateEnv {
+    let s = exe.to_string_lossy();
+    if s.contains(".app/Contents/") {
+        UpdateEnv::TauriApp
+    } else {
+        UpdateEnv::Cli
+    }
+}
+
+/// 语义化版本比较：`a > b`？只比数字段，忽略 pre-release 后缀。
+fn version_newer(a: &str, b: &str) -> bool {
+    let nums = |s: &str| -> Vec<u64> {
+        s.trim()
+            .trim_start_matches(|c: char| !c.is_ascii_digit())
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|p| !p.is_empty())
+            .filter_map(|p| p.parse().ok())
+            .collect()
+    };
+    let (a, b) = (nums(a), nums(b));
+    for i in 0..a.len().max(b.len()) {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        if x != y {
+            return x > y;
+        }
+    }
+    false
+}
+
+/// npm 正式版版本号（master 只作参照，不作为下载源）
+fn npm_latest_version() -> Result<String, String> {
+    let out = std::process::Command::new("npm")
+        .args(["view", "@bolloon/bolloon-agent", "version"])
+        .output()
+        .map_err(|e| format!("npm 不可用: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "npm view 失败: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// CLI 环境：npm 正式版安装（registry integrity 校验，非 minisign）
+fn install_via_npm() -> Result<String, String> {
+    let out = std::process::Command::new("npm")
+        .args(["install", "-g", "@bolloon/bolloon-agent@latest"])
+        .output()
+        .map_err(|e| format!("npm 不可用: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "npm install 失败: {}",
+            String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .last()
+                .unwrap_or("未知错误")
+                .trim()
+                .to_string()
+        ));
+    }
+    npm_latest_version()
+}
+
+/// Tauri 环境：复用已验签链（latest.json + .sig minisign）
+fn install_via_signed() -> Result<String, String> {
+    // 桌面 App 的验签安装由 Tauri 更新器完成；CLI 内没有 app handle，
+    // 如实返回不可在此环境执行，避免「假装验签」。
+    Err("桌面 App 更新请在 App 内触发（Tauri 更新器含 minisign 验签）".into())
+}
+
 fn run_update(action: UpdateAction) -> anyhow::Result<()> {
     match action {
         UpdateAction::Check => {
-            struct Rel;
-            impl bolloon_agent::updater::UpdateSource for Rel {
-                fn latest_version(&self) -> Result<String, String> {
-                    let body: serde_json::Value =
-                        ureq::get("https://api.github.com/repos/logos-42/bolloon/releases/latest")
-                            .timeout(std::time::Duration::from_secs(5))
-                            .set("User-Agent", "bolloon-updater")
-                            .call()
-                            .map_err(|e| e.to_string())?
-                            .into_json()
-                            .map_err(|e| e.to_string())?;
-                    body["tag_name"]
-                        .as_str()
-                        .map(|s| s.to_string())
-                        .ok_or_else(|| "无 tag".into())
-                }
-                fn download(&self) -> Result<Vec<u8>, String> {
-                    Ok(vec![])
-                }
-            }
-            let info = bolloon_agent::updater::check(&Rel);
-            println!("当前版本: {}", info.current);
-            println!("检查状态: {}", info.status);
-            if info.update_available {
-                println!(
-                    "⬆ 有新版本 {} 可用 — 运行 `bolloon update install`",
-                    info.latest
-                );
-                if let Some(n) = info.notes {
-                    println!("说明: {n}");
-                }
+            let local = env!("CARGO_PKG_VERSION").to_string();
+            let latest = npm_latest_version().unwrap_or_else(|_| "unknown".into());
+            println!("当前版本: {local}");
+            println!("npm 正式版: {latest}");
+            if version_newer(&latest, &local) {
+                println!("⬆ 有新版本 {latest} 可用 — 运行 `/update install`");
             } else {
-                println!("已是最新版本 (无更新提示)");
+                println!("已是最新正式版");
             }
             Ok(())
         }
         UpdateAction::Install => {
-            struct Rel;
-            impl bolloon_agent::updater::UpdateSource for Rel {
-                fn latest_version(&self) -> Result<String, String> {
-                    Ok("latest".into())
-                }
-                fn download(&self) -> Result<Vec<u8>, String> {
-                    let bytes = ureq::get(
-                        "https://github.com/logos-42/bolloon/releases/latest/download/bolloon-bin",
-                    )
-                    .timeout(std::time::Duration::from_secs(120))
-                    .call()
-                    .map_err(|e| e.to_string())?;
-                    let mut out = Vec::new();
-                    use std::io::Read;
-                    bytes
-                        .into_reader()
-                        .read_to_end(&mut out)
-                        .map_err(|e| e.to_string())?;
-                    Ok(out)
-                }
-            }
-            let self_path = std::env::current_exe()?;
-            println!("下载并替换中… (无弹窗, 完成后自动重启)");
-            let report = bolloon_agent::updater::install(&Rel, &self_path)?;
-            println!("已替换 ({} 字节), 重启中…", report.downloaded_bytes);
-            let args: Vec<String> = std::env::args().skip(1).collect();
-            match bolloon_agent::updater::restart(&self_path, &args) {
-                Ok(pid) => {
-                    println!("✅ 新进程已启动 (pid {pid}) — 本进程退出");
-                    std::process::exit(0);
-                }
-                Err(e) => println!("⚠ 重启失败 ({e}) — 新二进制已就位, 请手动重跑"),
+            let exe = std::env::current_exe()?;
+            let env = detect_update_env(&exe);
+            let result = match env {
+                UpdateEnv::Cli => install_via_npm(),
+                UpdateEnv::TauriApp => install_via_signed(),
+            };
+            match result {
+                Ok(v) => println!("✅ 安装完成 · {v}"),
+                Err(e) => println!("✗ 安装失败: {e}"),
             }
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+
+    #[test]
+    fn env_detection_app_vs_cli() {
+        assert_eq!(
+            detect_update_env(std::path::Path::new(
+                "/Applications/Bolloon.app/Contents/MacOS/bolloon"
+            )),
+            UpdateEnv::TauriApp
+        );
+        assert_eq!(
+            detect_update_env(std::path::Path::new("/usr/local/bin/bolloon")),
+            UpdateEnv::Cli
+        );
+    }
+
+    #[test]
+    fn version_compare_basic() {
+        assert!(version_newer("0.7.13", "0.7.12"));
+        assert!(!version_newer("0.7.12", "0.7.12"));
+        assert!(!version_newer("0.7.12", "0.7.13"));
+        assert!(version_newer("1.0.0", "0.99.99"));
     }
 }
 
