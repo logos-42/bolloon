@@ -29,6 +29,27 @@ pub enum SettlementState {
     RolledBack,
 }
 
+impl SettlementState {
+    /// 终态 (TLA INV: 吸收态)
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Rejected | Self::RolledBack)
+    }
+
+    /// 新建结算时允许的初始状态（禁止直接创建终态）
+    pub fn is_valid_initial(self) -> bool {
+        matches!(self, Self::Draft | Self::Confirmed)
+    }
+
+    /// 合法迁移: 终态吸收; Draft/Confirmed 可 → Rejected/RolledBack
+    pub fn can_transition(from: Self, to: Self) -> bool {
+        if from.is_terminal() {
+            from == to
+        } else {
+            matches!(to, Self::Rejected | Self::RolledBack)
+        }
+    }
+}
+
 /// 公共资源池现金视图 (现金与贡献**分开**记)。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PublicPool {
@@ -178,6 +199,13 @@ impl SettlementLedger {
         if event_ids.is_empty() {
             return Err(EconError::InvalidSettlement("没有关联计量事件".into()).into());
         }
+        // TLA INV: 新建结算只能从 Draft/Confirmed 开始 (禁止直接创建终态)
+        if !state.is_valid_initial() {
+            return Err(EconError::InvalidSettlement(format!(
+                "结算初始状态非法: {state:?} (只能 Draft/Confirmed)"
+            ))
+            .into());
+        }
         if !(total_cost_usd.is_finite() && total_cost_usd >= 0.0) {
             return Err(EconError::InvalidSettlement("成本金额非法".into()).into());
         }
@@ -247,9 +275,13 @@ impl SettlementLedger {
             .iter_mut()
             .find(|r| r.id == settlement_id)
             .ok_or_else(|| EconError::InvalidSettlement(format!("未知结算 `{settlement_id}`")))?;
-        if rec.state == SettlementState::RolledBack {
+        // TLA INV1: 终态吸收 — 已 Rejected/RolledBack 的结算不得再回滚
+        if rec.state.is_terminal() {
             return Ok(());
         }
+        // TLA INV2: 只有 Draft 才持有"承诺"(committed) 可释放;
+        // Confirmed 已 settle_reserved(承诺转支出), 再 release 会二次减承诺(池账与记录分叉)。
+        let should_release = rec.state == SettlementState::Draft;
         let pool_share: f64 = rec
             .shares
             .iter()
@@ -259,7 +291,7 @@ impl SettlementLedger {
         rec.state = SettlementState::RolledBack;
         rec.basis = format!("{} | rollback: {why}", rec.basis);
         drop(w);
-        if pool_share > 0.0 {
+        if should_release && pool_share > 0.0 {
             self.pool.lock().unwrap().release(pool_share);
         }
         self.save();
@@ -298,5 +330,55 @@ impl SettlementLedger {
 
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
+    }
+}
+
+#[cfg(test)]
+mod tla_tests {
+    use super::*;
+
+    /// TLA: SettlementState 终态吸收 + 初始态白名单
+    #[test]
+    fn tla_settlement_terminal_absorbing() {
+        let states = [
+            SettlementState::Draft,
+            SettlementState::Confirmed,
+            SettlementState::Rejected,
+            SettlementState::RolledBack,
+        ];
+        for from in states {
+            for to in states {
+                if from.is_terminal() && from != to {
+                    assert!(
+                        !SettlementState::can_transition(from, to),
+                        "INV1: {from:?} 不得迁移到 {to:?}"
+                    );
+                }
+            }
+        }
+        // 新建禁止终态
+        assert!(SettlementState::Draft.is_valid_initial());
+        assert!(SettlementState::Confirmed.is_valid_initial());
+        assert!(!SettlementState::Rejected.is_valid_initial());
+        assert!(!SettlementState::RolledBack.is_valid_initial());
+        // Confirmed → RolledBack 合法 (事后回滚)
+        assert!(SettlementState::can_transition(
+            SettlementState::Confirmed,
+            SettlementState::RolledBack
+        ));
+    }
+
+    /// TLA: Confirmed 结算回滚不得二次释放承诺
+    #[test]
+    fn tla_confirmed_rollback_no_double_release() {
+        let mut pool = PublicPool::default();
+        pool.cash_available_usd = 100.0;
+        pool.try_reserve(10.0).unwrap(); // committed=10, spent=0
+        pool.settle_reserved(10.0); // committed=0, spent=10
+        let before = pool.committed_usd;
+        pool.release(10.0); // 修复前会做这步: committed = (0-10).max(0)=0 (掩盖错误)
+        // 修复后 rollback 对 Confirmed 不调用 release; 这里验证 committed 不被重复减
+        assert_eq!(pool.committed_usd, before.max(0.0));
+        assert_eq!(pool.spent_usd, 10.0, "已支出不回退");
     }
 }

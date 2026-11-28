@@ -29,6 +29,13 @@ pub enum MilestonePaymentStatus {
     Paid,
 }
 
+impl MilestonePaymentStatus {
+    /// TLA: Paid 是终态 (已付款不得退回 Unpaid)
+    pub fn can_transition(from: Self, to: Self) -> bool {
+        !(from == Self::Paid && to == Self::Unpaid)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MilestoneDeliveryStatus {
@@ -37,12 +44,32 @@ pub enum MilestoneDeliveryStatus {
     Failed,
 }
 
+impl MilestoneDeliveryStatus {
+    /// TLA: Delivered/Failed 是终态, 不得互换或退回 Pending
+    pub fn can_transition(from: Self, to: Self) -> bool {
+        match from {
+            Self::Pending => true,
+            other => other == to, // 终态吸收 (幂等)
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MilestoneVerificationStatus {
     Pending,
     Verified,
     Failed,
+}
+
+impl MilestoneVerificationStatus {
+    /// TLA: Verified/Failed 是终态, 不得互换或退回 Pending
+    pub fn can_transition(from: Self, to: Self) -> bool {
+        match from {
+            Self::Pending => true,
+            other => other == to,
+        }
+    }
 }
 
 /// 里程碑错误
@@ -58,6 +85,8 @@ pub enum MilestoneError {
     AmountMismatch { sum: String, expected: String },
     #[error("没有这个里程碑: {0}")]
     NotFound(String),
+    #[error("非法里程碑状态迁移: {0}")]
+    InvalidTransition(String),
 }
 
 /// 校验里程碑规格 (不变式)
@@ -222,13 +251,32 @@ pub fn apply_milestone_result(
         return Err(MilestoneError::NotFound(milestone_id.into()));
     };
     let target = &mut list[idx];
+    // TLA: 终态吸收 — 非法迁移直接拒, 且不追加证据 (fail-closed)
     if let Some(p) = payment {
+        if !MilestonePaymentStatus::can_transition(target.payment_status, p) {
+            return Err(MilestoneError::InvalidTransition(format!(
+                "payment {:?} → {p:?}",
+                target.payment_status
+            )));
+        }
         target.payment_status = p;
     }
     if let Some(d) = delivery {
+        if !MilestoneDeliveryStatus::can_transition(target.delivery_status, d) {
+            return Err(MilestoneError::InvalidTransition(format!(
+                "delivery {:?} → {d:?}",
+                target.delivery_status
+            )));
+        }
         target.delivery_status = d;
     }
     if let Some(v) = verification {
+        if !MilestoneVerificationStatus::can_transition(target.verification_status, v) {
+            return Err(MilestoneError::InvalidTransition(format!(
+                "verification {:?} → {v:?}",
+                target.verification_status
+            )));
+        }
         target.verification_status = v;
     }
     target.evidence.extend(evidence.iter().cloned());
@@ -240,6 +288,33 @@ pub fn apply_milestone_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TLA: 三个里程碑状态枚举的终态吸收
+    #[test]
+    fn tla_milestone_terminal_absorbing() {
+        use MilestoneDeliveryStatus as D;
+        use MilestonePaymentStatus as P;
+        use MilestoneVerificationStatus as V;
+
+        assert!(!P::can_transition(P::Paid, P::Unpaid), "已付款不得退回");
+        assert!(P::can_transition(P::Unpaid, P::Paid));
+        for d in [D::Pending, D::Delivered, D::Failed] {
+            for to in [D::Pending, D::Delivered, D::Failed] {
+                let ok = D::can_transition(d, to);
+                assert_eq!(ok, d == D::Pending || d == to, "delivery {d:?}→{to:?}");
+            }
+        }
+        for v in [V::Pending, V::Verified, V::Failed] {
+            for to in [V::Pending, V::Verified, V::Failed] {
+                assert_eq!(
+                    V::can_transition(v, to),
+                    v == V::Pending || v == to,
+                    "verification {v:?}→{to:?}"
+                );
+            }
+        }
+    }
+
 
     fn ms_pair() -> Vec<TransactionMilestone> {
         vec![
