@@ -402,6 +402,13 @@ const RAW: &[Spec] = &[
         Ready,
     ),
     s(
+        "/pty",
+        C_DATA,
+        "/pty [list|attach <id>|kill <id>]",
+        "持久化本地终端 (tmux-like): 列表/进入/销毁; 多个 TUI 可同时 attach",
+        Ready,
+    ),
+    s(
         "/model",
         C_CONFIG,
         "/model [model] [--provider name]",
@@ -1186,6 +1193,7 @@ mod tests {
             "/mail",
             "/contacts",
             "/call",
+            "/pty",
         ];
         for name in required {
             assert!(find(name).is_some(), "命令面漏了 {name}");
@@ -1290,7 +1298,7 @@ mod tests {
         let ready = specs().iter().filter(|s| s.status.is_ready()).count();
         // 含别名 (别名继承本体状态), 所以这个数 > "真命令数"
         assert_eq!(
-            ready, 68,
+            ready, 69,
             "Ready 命令数变了: {ready} (改了就在这里同步口径)"
         );
     }
@@ -1315,6 +1323,7 @@ mod tests {
             "/mail",
             "/contacts",
             "/call",
+            "/pty",
         ] {
             let sp = find(name).unwrap_or_else(|| panic!("{name} 没注册"));
             assert!(sp.status.is_ready(), "{name} 不是 Ready");

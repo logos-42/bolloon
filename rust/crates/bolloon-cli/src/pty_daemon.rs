@@ -326,6 +326,55 @@ pub async fn serve(
     Err("持久化终端仅支持 macOS/Linux (Windows named pipe 未实现)".into())
 }
 
+/// 在 TUI 内阻塞 attach：raw mode 下键盘 → socket，socket → 屏幕，Ctrl+W 断开。
+/// 会话本身留在 daemon 里继续运行。
+#[cfg(unix)]
+pub fn attach_blocking(sock: &std::path::Path) -> Result<(), String> {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+
+    let mut stream = UnixStream::connect(sock).map_err(|e| format!("连接终端失败: {e}"))?;
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_millis(100)))
+        .ok();
+
+    let _raw = bolloon_tui::input::hold_raw_mode();
+    println!("\x1b[2J\x1b[H\x1b[36m已 attach 本地终端 · Ctrl+W 断开（会话保留）\x1b[0m\r\n");
+
+    let mut kb_buf = [0u8; 1];
+    loop {
+        // 键盘 → socket（Ctrl+W = 0x17 断开）
+        match std::io::stdin().read(&mut kb_buf) {
+            Ok(0) => break,
+            Ok(_) if kb_buf[0] == 0x17 => break,
+            Ok(_) => {
+                if stream.write_all(&kb_buf).is_err() {
+                    break;
+                }
+                let _ = stream.flush();
+            }
+            Err(_) => {}
+        }
+        // socket → 屏幕（非阻塞）
+        let mut out = [0u8; 4096];
+        match stream.read(&mut out) {
+            Ok(0) => break,
+            Ok(n) => {
+                print!("{}", String::from_utf8_lossy(&out[..n]));
+                let _ = std::io::stdout().flush();
+            }
+            Err(_) => {}
+        }
+    }
+    println!("\r\n\x1b[36m已断开（终端会话仍在后台）\x1b[0m");
+    Ok(())
+}
+
+#[cfg(not(unix))]
+pub fn attach_blocking(_sock: &std::path::Path) -> Result<(), String> {
+    Err("终端 attach 仅支持 macOS/Linux".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

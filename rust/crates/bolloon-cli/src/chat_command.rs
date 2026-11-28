@@ -1179,6 +1179,7 @@ impl ChatSession {
             "/mail" => Cmd::Say(mail_lines(args).await),
             "/contacts" => Cmd::Say(contacts_lines(args).await),
             "/call" => Cmd::Say(call_lines(args).await),
+            "/pty" => Cmd::Say(pty_lines(args).await),
             "/profile" => Cmd::Say(self.profile_lines()),
             "/copy" => Cmd::Say(self.copy_cmd(args)),
             "/paste" => Cmd::Say(self.paste_cmd()),
@@ -3162,6 +3163,60 @@ async fn contacts_lines(args: &str) -> Vec<String> {
             }
             Err(e) => vec![format!("✗ {e}")],
         },
+        other => vec![format!("未知子命令: {other}"), usage.into()],
+    }
+}
+
+/// `/pty` — 持久化本地终端管理 (tmux-like)。attach 走独立阻塞路径。
+async fn pty_lines(args: &str) -> Vec<String> {
+    use bolloon_agent::home::BolloonHome;
+
+    let home = BolloonHome::resolve();
+    let usage = "用法: /pty [list|attach <id>|kill <id>]  (attach 在 TUI 内进入终端, Ctrl+W 断开)";
+    let parts: Vec<&str> = args.split_whitespace().collect();
+
+    match parts.first().copied().unwrap_or("list") {
+        "list" => {
+            let sessions = crate::pty_daemon::list_sessions(home.root());
+            if sessions.is_empty() {
+                return vec!["（没有存活的终端会话）".into(), usage.into()];
+            }
+            let mut out = vec![format!("终端会话 {} 个:", sessions.len())];
+            for s in sessions {
+                out.push(format!(
+                    "  · 终端{} · {} · pid {} · /pty attach {}",
+                    s.id, s.shell, s.pid, s.id
+                ));
+            }
+            out
+        }
+        "kill" => {
+            let Some(id) = parts.get(1).and_then(|s| s.parse::<u32>().ok()) else {
+                return vec![usage.into()];
+            };
+            match crate::pty_daemon::kill_session(home.root(), id) {
+                Ok(()) => vec![format!("✓ 已销毁终端{id}")],
+                Err(e) => vec![format!("✗ {e}")],
+            }
+        }
+        "attach" => {
+            let Some(id) = parts.get(1).and_then(|s| s.parse::<u32>().ok()) else {
+                return vec![usage.into()];
+            };
+            let sock = crate::pty_daemon::socket_path(
+                &crate::pty_daemon::pty_dir(home.root()),
+                id,
+            );
+            if !sock.exists() {
+                return vec![
+                    format!("✗ 终端{id} 没有存活会话 (用 `bolloon pty list` 查看)"),
+                ];
+            }
+            match crate::pty_daemon::attach_blocking(&sock) {
+                Ok(()) => vec![format!("（已断开终端{id}, 会话仍在后台运行）")],
+                Err(e) => vec![format!("✗ attach 失败: {e}")],
+            }
+        }
         other => vec![format!("未知子命令: {other}"), usage.into()],
     }
 }
