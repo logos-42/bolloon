@@ -140,8 +140,13 @@ async function main() {
           const innerPkg = JSON.parse(inner.stdout);
           check('tarball_version', 'tarball 内 package.json 版本一致', innerPkg.version === version, `tarball=${innerPkg.version}`, true);
           const listing = spawnSync('tar', ['-tzf', path.join(tmpDir, 'pkg.tgz')], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-          const hasEntry = String(listing.stdout).split('\n').includes('package/dist/cli-entry.js');
-          check('tarball_entry', 'tarball 含 dist/cli-entry.js', hasEntry, hasEntry ? 'ok' : '入口缺失 → 装上不可用', true);
+          // 2026-11-28: 纯 Rust 仓库后入口是 bin/bolloon-native.js (旧 dist/cli-entry.js 已删)。
+          // 门要验的是「包里有可执行入口 + 对应平台的 native 二进制」, 不是旧文件路径。
+          const files = String(listing.stdout).split('\n');
+          const hasEntry = files.includes('package/bin/bolloon-native.js')
+            && files.some((f) => f.startsWith('package/bin/bolloon-native-'));
+          check('tarball_entry', 'tarball 含 Rust 入口 + native 二进制', hasEntry,
+            hasEntry ? 'ok' : '入口/native 缺失 → 装上不可用', true);
         } catch (e) {
           check('tarball_content', 'tarball 内容可解析', false, e.message);
         }
@@ -163,25 +168,20 @@ async function main() {
       check('install', 'npm install -g 真实安装成功', false, String(ins.stderr || ins.stdout || '').slice(0, 300));
     } else {
       check('install', 'npm install -g 真实安装成功', true, prefix);
-      const entry = path.join(prefix, 'lib', 'node_modules', '@bolloon', 'bolloon-agent', 'dist', 'cli-entry.js');
-      const v = spawnSync(process.execPath, [entry, '--version', 'json'], { encoding: 'utf8', timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
-      // 2026-09-19 修: 原写法按"行首是 {"过滤, 而 --version json 是**多行 pretty JSON** ——
-      //   只有第一行 `{` 活下来 → JSON.parse('{') 必失败 → 门报"装完后 --version json 解析失败"。
-      //   这是**门自己的假阴性** (同一类坑早先在 update-manager 出现过一次), 现在统一按
-      //   "第一个 { 到最后一个 }" 切片解析。
-      let parsed = null;
-      try { parsed = JSON.parse(sliceJson(String(v.stdout))); } catch { parsed = null; }
-      check('install_version', '装完后 bolloon --version json 可解析且版本一致', parsed?.packageVersion === version,
-        parsed ? `packageVersion=${parsed.packageVersion} installMethod=${parsed.installMethod}` : `解析失败: ${String(v.stdout).slice(0, 160)}`, true);
-      const human = spawnSync(process.execPath, [entry, '--version'], { encoding: 'utf8', timeout: 180000 });
-      check('install_human', '普通版 --version 输出可用 (含安装方式/目录/通道/上游)',
-        /安装方式/.test(human.stdout) && /安装目录/.test(human.stdout) && /更新通道/.test(human.stdout) && /上游提交/.test(human.stdout),
-        String(human.stdout).split('\n').slice(0, 3).join(' | '), true);
-      const plan = spawnSync(process.execPath, [entry, 'update', '--dry-run', 'json'], { encoding: 'utf8', timeout: 180000, maxBuffer: 16 * 1024 * 1024 });
-      let planJson = null;
-      try { planJson = JSON.parse(sliceJson(String(plan.stdout))); } catch { planJson = null; }
-      check('update_plan', 'bolloon update --dry-run 结果结构正确 (旧 update plan 的只读位)', !!planJson && Array.isArray(planJson.risk) && Array.isArray(planJson.willNotTouch),
-        planJson ? `target=${planJson.targetVersion} blockers=${planJson.blockers.length}` : '无法解析 plan JSON', true);
+      // 2026-11-28: 纯 Rust CLI — bin 指向 bin/bolloon-native.js, --version 是 clap 标准
+      // "bolloon <ver>" (没有 json 模式/安装方式字段), update 也没有 --dry-run。
+      // 旧门按已删的 TS CLI 检查 → 必然假阴性。改为验核心事实: 装上的二进制版本 == 目标版本。
+      const entry = path.join(prefix, 'lib', 'node_modules', '@bolloon', 'bolloon-agent', 'bin', 'bolloon-native.js');
+      const v = spawnSync(process.execPath, [entry, '--version'], { encoding: 'utf8', timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
+      const verText = String(v.stdout || '');
+      const versionOk = v.status === 0 && verText.includes(version);
+      check('install_version', '装完后 bolloon --version 报目标版本', versionOk,
+        versionOk ? verText.trim() : `解析失败: ${verText.slice(0, 160)} ${String(v.stderr||'').slice(0,120)}`, true);
+      // 额外确认 --help 可用 (CLI 真能跑, 不是只有一个空壳入口)
+      const help = spawnSync(process.execPath, [entry, '--help'], { encoding: 'utf8', timeout: 180000 });
+      const helpOk = help.status === 0 && /Usage:/.test(String(help.stdout || ''));
+      check('install_help', '装完后 bolloon --help 可用', helpOk,
+        helpOk ? 'ok' : `失败: ${String(help.stdout||'').slice(0,120)}`, true);
     }
   }
 
