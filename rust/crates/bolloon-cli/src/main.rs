@@ -2636,6 +2636,8 @@ struct CliUi<'a> {
     full: bool,
     stream_block: bool,
     started: std::time::Instant,
+    /// 当前回合真实思考 (on_thought 增量), 供折叠组展示
+    thought: ThoughtAccum,
 }
 
 struct CliStrategy<'a> {
@@ -2670,11 +2672,20 @@ impl<'a> bolloon_agent::kernel_loop::LoopStrategy for CliStrategy<'a> {
             // 统一事件循环: 模型流 + 增量通道 + 100ms tick + 中断, 四路 select。
             // 流式预览画在**预留的固定 4 行**里 (行号恒定, 不借历史行), 见 reserve_stream。
             let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(256);
-            let mut fut =
-                std::pin::pin!(self.llm.generate_streaming(provider_id, params, move |d| {
+            let (thought_tx, mut thought_rx) = tokio::sync::mpsc::channel::<String>(256);
+            let thought_tx_for_llm = thought_tx.clone();
+            let mut fut = std::pin::pin!(self.llm.generate_streaming_full(
+                provider_id,
+                params,
+                move |d| {
+                    // 真实思考增量 → 折叠组展示 (非阻塞, 满则丢增量, 不阻塞正文)
+                    let _ = thought_tx_for_llm.try_send(d.to_string());
+                },
+                move |d| {
                     // 非阻塞投递: 缓冲满就丢增量 (最终完整文本来自 `res`, 不靠逐帧)
                     let _ = tx.try_send(d.to_string());
-                }));
+                },
+            ));
             let mut acc = String::new();
             let mut tick = tokio::time::interval(std::time::Duration::from_millis(100));
             let mut last_paint = std::time::Instant::now()
@@ -2687,6 +2698,12 @@ impl<'a> bolloon_agent::kernel_loop::LoopStrategy for CliStrategy<'a> {
                     maybe = rx.recv() => {
                         if let Some(d) = maybe {
                             acc.push_str(&d);
+                        }
+                    }
+                    maybe = thought_rx.recv() => {
+                        if let Some(d) = maybe {
+                            let mut ui = self.ui.lock().await;
+                            ui.thought.push(&d);
                         }
                     }
                     // **一次 Ctrl+C = 中断这一回合** (raw 模式下不会有 SIGINT, 只能读键)
@@ -3019,6 +3036,7 @@ async fn send_one(
         full,
         stream_block,
         started,
+        thought: ThoughtAccum::default(),
     }));
     let interrupted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let strategy = std::sync::Arc::new(CliStrategy {
@@ -4333,6 +4351,75 @@ fn build_llm_from_env() -> bolloon_llm::LlmRuntime {
         }
     );
     bolloon_llm::LlmRuntime::new(vec![provider], 2)
+}
+
+/// 真实思考流累加器 (on_thought 增量 → 字符数 + 展开展示文本)
+#[derive(Debug, Default, Clone)]
+struct ThoughtAccum {
+    chars: usize,
+    buf: String,
+}
+
+impl ThoughtAccum {
+    fn push(&mut self, delta: &str) {
+        if delta.is_empty() {
+            return;
+        }
+        self.chars = self.chars.saturating_add(delta.chars().count());
+        if self.buf.chars().count() < 2000 {
+            self.buf.push_str(delta);
+        }
+    }
+
+    fn text(&self) -> &str {
+        &self.buf
+    }
+
+    fn lines(&self) -> Vec<String> {
+        if self.buf.is_empty() {
+            return vec!["（本次模型未返回思考）".into()];
+        }
+        let mut out: Vec<String> = self
+            .buf
+            .split('\n')
+            .map(|s| s.chars().take(200).collect())
+            .collect();
+        if self.chars > 2000 {
+            out.push("…(已截断)".into());
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod thought_accum_tests {
+    use super::*;
+
+    #[test]
+    fn thought_accumulator_chars_and_text() {
+        let mut a = ThoughtAccum::default();
+        a.push("你好");
+        a.push("世界");
+        assert_eq!(a.chars, 4);
+        assert_eq!(a.text(), "你好世界");
+    }
+
+    #[test]
+    fn thought_accum_truncates_at_2000() {
+        let mut a = ThoughtAccum::default();
+        for _ in 0..300 {
+            a.push("xxxxxxxxxx");
+        }
+        assert_eq!(a.chars, 3000);
+        assert!(a.text().chars().count() <= 2000);
+        assert!(a.lines().last().unwrap().contains("已截断"));
+    }
+
+    #[test]
+    fn empty_thought_has_honest_placeholder() {
+        let a = ThoughtAccum::default();
+        assert_eq!(a.lines(), vec!["（本次模型未返回思考）".to_string()]);
+    }
 }
 
 #[cfg(test)]
