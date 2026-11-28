@@ -110,8 +110,18 @@ pub fn pty_dir(home_root: &Path) -> PathBuf {
     home_root.join("pty")
 }
 
-fn socket_path(dir: &Path, id: u32) -> PathBuf {
-    dir.join(format!("{id}.sock"))
+/// Unix socket 路径有 SUN_LEN (~104B) 限制；home 路径长时改放 /tmp/bolloon-pty。
+pub fn socket_path(dir: &Path, id: u32) -> PathBuf {
+    let preferred = dir.join(format!("{id}.sock"));
+    if preferred.as_os_str().len() <= 100 {
+        return preferred;
+    }
+    // 用 home 路径哈希做文件名，避免不同用户的会话串号
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    dir.hash(&mut h);
+    let hash = h.finish();
+    PathBuf::from(format!("/tmp/bolloon-pty/{hash:x}-{id}.sock"))
 }
 
 fn meta_path(dir: &Path, id: u32) -> PathBuf {
@@ -183,6 +193,14 @@ pub async fn serve(
 
     let sock = socket_path(&dir, id);
     let meta = meta_path(&dir, id);
+    if let Some(parent) = sock.parent() {
+        let _ = std::fs::create_dir_all(parent);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+    }
     if sock.exists() {
         return Err(format!("会话 {id} 的 socket 已存在（可能在运行）"));
     }

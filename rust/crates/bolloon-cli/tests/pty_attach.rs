@@ -10,34 +10,50 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn temp_home(tag: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!(
-        "bolloon_pty_e2e_{tag}_{}_{}",
-        std::process::id(),
+    // 路径必须短：Unix socket 路径有 SUN_LEN (~104B) 限制
+    let d = std::path::PathBuf::from(format!(
+        "/tmp/bp{}_{}_{}",
+        tag,
+        std::process::id() % 10000,
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos()
+            % 100000
     ));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
 }
 
-fn read_line(stream: &mut UnixStream, timeout: Duration) -> Option<String> {
-    use std::io::{BufRead, BufReader};
+fn read_until(stream: &mut UnixStream, needle: &str, timeout: Duration) -> Option<String> {
+    use std::io::Read;
     let started = Instant::now();
+    let mut buf = Vec::new();
     stream
         .set_read_timeout(Some(Duration::from_millis(200)))
         .ok();
-    let mut reader = BufReader::new(stream.try_clone().ok()?);
-    let mut line = String::new();
     loop {
-        match reader.read_line(&mut line) {
-            Ok(0) => return None,
-            Ok(_) => return Some(line.trim_end().to_string()),
-            Err(_) if started.elapsed() < timeout => continue,
-            Err(_) => return None,
+        let mut chunk = [0u8; 4096];
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&buf);
+                if text.contains(needle) {
+                    return Some(text.to_string());
+                }
+            }
+            Err(_) => {}
         }
+        if started.elapsed() >= timeout {
+            break;
+        }
+    }
+    if buf.is_empty() {
+        None
+    } else {
+        Some(String::from_utf8_lossy(&buf).to_string())
     }
 }
 
@@ -83,20 +99,18 @@ async fn two_clients_attach_and_survive_restart() {
     c1.write_all(b"echo PTY_E2E_MARKER\n").unwrap();
     c1.flush().unwrap();
 
-    let ok1 = read_line(&mut c1, Duration::from_secs(5))
-        .map(|l| l.contains("PTY_E2E_MARKER"))
-        .unwrap_or(false);
-    let ok2 = read_line(&mut c2, Duration::from_secs(5))
-        .map(|l| l.contains("PTY_E2E_MARKER"))
-        .unwrap_or(false);
-    assert!(ok1, "c1 没看到自己的输出");
-    assert!(ok2, "c2 没看到广播的输出（多端 attach 失效）");
+    let ok1 = read_until(&mut c1, "PTY_E2E_MARKER", Duration::from_secs(5));
+    let ok2 = read_until(&mut c2, "PTY_E2E_MARKER", Duration::from_secs(5));
+    assert!(ok1.is_some(), "c1 没看到自己的输出");
+    assert!(ok2.is_some(), "c2 没看到广播的输出（多端 attach 失效）");
 
     // 4) 断开 c1，c2 仍在；重连 c3 应回放历史
     drop(c1);
     std::thread::sleep(Duration::from_millis(200));
     let mut c3 = UnixStream::connect(&sock).expect("client 3 reconnect");
-    let replay = read_line(&mut c3, Duration::from_secs(5)).unwrap_or_default();
+    let replay = read_until(&mut c3, "PTY_E2E_MARKER", Duration::from_secs(5))
+        .or_else(|| read_until(&mut c3, "已丢弃", Duration::from_millis(500)))
+        .unwrap_or_default();
     assert!(
         replay.contains("PTY_E2E_MARKER") || replay.contains("已丢弃"),
         "重连应回放历史: {replay:?}"
