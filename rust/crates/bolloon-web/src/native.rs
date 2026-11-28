@@ -132,6 +132,53 @@ pub struct AuthRequest {
     pub status: String, // pending | allow_once | allow_project | allow_full | deny
 }
 
+/// 授权决定的合法取值（TLA 状态集，杜绝任意字符串写入 status）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthDecision {
+    Pending,
+    AllowOnce,
+    AllowProject,
+    AllowFull,
+    Deny,
+}
+
+impl AuthDecision {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "pending" => Some(Self::Pending),
+            "allow_once" => Some(Self::AllowOnce),
+            "allow_project" => Some(Self::AllowProject),
+            "allow_full" => Some(Self::AllowFull),
+            "deny" => Some(Self::Deny),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::AllowOnce => "allow_once",
+            Self::AllowProject => "allow_project",
+            Self::AllowFull => "allow_full",
+            Self::Deny => "deny",
+        }
+    }
+
+    /// 终态（一旦决定，不可再改）；TLA INV: 终态吸收
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::AllowOnce | Self::AllowProject | Self::AllowFull | Self::Deny)
+    }
+
+    /// 合法迁移：pending → 任一决定；决定态只能保持自身（幂等）
+    pub fn can_transition(from: Self, to: Self) -> bool {
+        match from {
+            Self::Pending => to != Self::Pending,
+            // 终态吸收：只允许同态幂等（重复点击不报错，但不改变状态）
+            other => other == to,
+        }
+    }
+}
+
 pub const WRITE_TOOLS: &[&str] = &["shell", "python.run", "mem", "tasks"];
 
 /// 技能索引注入条数上限 (一条一行, 防上下文腐烂)
@@ -5100,28 +5147,45 @@ pub async fn auth_decide(
     Json(req): Json<serde_json::Value>,
 ) -> Json<serde_json::Value> {
     let id = req["id"].as_str().unwrap_or_default().to_string();
-    let decision = req["decision"].as_str().unwrap_or("deny").to_string();
+    let decision_raw = req["decision"].as_str().unwrap_or("deny");
+    let decision = match AuthDecision::parse(decision_raw) {
+        Some(d) => d,
+        None => {
+            return Json(serde_json::json!({
+                "error": format!("非法授权决定: {decision_raw}")
+            }))
+        }
+    };
     let mut fs = st.forge.lock().await;
     let Some(r) = fs.auth.iter_mut().find(|r| r.id == id) else {
         return Json(serde_json::json!({ "error": "请求不存在" }));
     };
-    if r.sensitive && decision != "deny" {
+    if r.sensitive && decision != AuthDecision::Deny {
         return Json(serde_json::json!({ "error": "敏感路径不可授权" }));
     }
-    r.status = decision.clone();
-    if decision == "allow_full" {
+    // TLA INV: 终态吸收 — 已决定的请求不得被改回 pending 或换成另一种决定
+    let from = AuthDecision::parse(&r.status).unwrap_or(AuthDecision::Pending);
+    if !AuthDecision::can_transition(from, decision) {
+        return Json(serde_json::json!({
+            "error": format!("授权已决定为 {}, 不可改为 {}", from.as_str(), decision.as_str())
+        }));
+    }
+    r.status = decision.as_str().to_string();
+    if decision == AuthDecision::AllowFull {
         st.full_access.store(true, Ordering::SeqCst);
+        // 双真源一致: 内存置位后必须落盘, 否则重启后权限静默丢失
+        crate::server::save_full_access(true);
     }
     // 2026-11-04 (leo: 工具/命令/文件/目录允许一次就永久记住, 三平台一致):
     // 「本项目」= 记住这条(目录/命令/二进制); 「完全访问」= 记下全部内置工具。
     let (op, target) = (r.op.clone(), r.path.clone());
     let mut granted: Vec<String> = Vec::new();
-    if decision == "allow_project" || decision == "allow_full" {
+    if decision == AuthDecision::AllowProject || decision == AuthDecision::AllowFull {
         let mut push = |kind: &str, value: &str| match bolloon_agent::grants::grant(kind, value) {
             Ok(_) => granted.push(format!("{kind}:{value}")),
             Err(e) => tracing::warn!(error = %e, kind, value, "授权落盘失败"),
         };
-        if decision == "allow_full" {
+        if decision == AuthDecision::AllowFull {
             for t in bolloon_agent::builtin_tools::DEFAULT_GRANTED_TOOLS {
                 push("tools", t);
             }
@@ -12057,6 +12121,41 @@ pub async fn update_log() -> Json<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── TLA 规格: AuthDecision ──────────────────────────────────────
+    // 状态变量: status ∈ {Pending, AllowOnce, AllowProject, AllowFull, Deny}
+    // Init: status = Pending
+    // Next: Decide(d) : Pending → d; 终态 → 自身（幂等）
+    // Safety: INV1 终态吸收; INV2 决定值必须在枚举内（无任意字符串）
+    #[test]
+    fn tla_auth_decision_terminal_absorbing() {
+        let decisions = [
+            AuthDecision::AllowOnce,
+            AuthDecision::AllowProject,
+            AuthDecision::AllowFull,
+            AuthDecision::Deny,
+        ];
+        for from in decisions {
+            for to in decisions {
+                if from != to {
+                    assert!(
+                        !AuthDecision::can_transition(from, to),
+                        "INV1: {from:?} 不得改为 {to:?}"
+                    );
+                }
+            }
+            assert!(AuthDecision::can_transition(from, from), "同态幂等允许");
+        }
+        assert!(AuthDecision::can_transition(AuthDecision::Pending, AuthDecision::Deny));
+        assert!(!AuthDecision::can_transition(AuthDecision::Pending, AuthDecision::Pending));
+    }
+
+    #[test]
+    fn tla_auth_decision_rejects_arbitrary_string() {
+        assert_eq!(AuthDecision::parse("allow_full"), Some(AuthDecision::AllowFull));
+        assert_eq!(AuthDecision::parse("hack"), None, "INV2: 非法值必须拒");
+        assert_eq!(AuthDecision::parse(""), None);
+    }
 
     /// 分享快照: 写到盘上要能原样读回 (链接不是死链)
     #[test]

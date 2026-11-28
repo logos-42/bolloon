@@ -56,7 +56,7 @@ fn load_full_access() -> bool {
 }
 
 /// 落盘（0600 + tmp + 原子 rename，与其它状态文件同口径）。写失败只记日志，不改内存事实。
-fn save_full_access(on: bool) {
+pub(crate) fn save_full_access(on: bool) {
     let p = full_access_path();
     if let Some(parent) = p.parent() {
         let _ = std::fs::create_dir_all(parent);
