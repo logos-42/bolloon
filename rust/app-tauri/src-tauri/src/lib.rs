@@ -443,6 +443,22 @@ fn make_updater(app: &tauri::AppHandle) -> Result<tauri_plugin_updater::Updater,
         .map_err(|e| format!("updater 初始化失败: {e}"))
 }
 
+/// TLA fail-closed: 错误分类纯函数 — 不凭模糊字符串谎报签名失败。
+fn classify_update_error(reason: &str) -> (&'static str, bool) {
+    let low = reason.to_lowercase();
+    let is_sig = low.contains("signature") || low.contains("invalid signature");
+    let stage = if is_sig {
+        "verifying"
+    } else if low.contains("permission") || low.contains("denied") || low.contains("locked") {
+        "installing"
+    } else if low.contains("download") || low.contains("network") || low.contains("timeout") {
+        "downloading"
+    } else {
+        "unknown"
+    };
+    (stage, is_sig)
+}
+
 /// 向前端广播状态机状态 (idle/checking/up-to-date/update-available/downloading/
 /// verifying/installing/restart-required/completed/failed)。
 fn emit_state(app: &tauri::AppHandle, state: &str, extra: serde_json::Value) {
@@ -581,21 +597,8 @@ async fn update_install(app: tauri::AppHandle) -> Result<serde_json::Value, Stri
         }
         Err(e) => {
             let reason = e.to_string();
-            // 区分签名失败 / 网络失败 / 损坏包
-            let low = reason.to_lowercase();
-            let is_sig = low.contains("sign") || low.contains("signature") || low.contains("verify");
-            let stage = if is_sig {
-                "verifying"
-            } else if low.contains("permission")
-                || low.contains("denied")
-                || low.contains("locked")
-                || low.contains("install")
-                || low.contains("extract")
-            {
-                "installing"
-            } else {
-                "downloading"
-            };
+            // TLA fail-closed: 见 classify_update_error — 不凭模糊字符串谎报签名失败
+            let (stage, is_sig) = classify_update_error(&reason);
             emit_state(
                 &app,
                 "failed",
@@ -636,4 +639,28 @@ fn build_llm_from_env() -> bolloon_llm::LlmRuntime {
         }],
         2,
     )
+}
+
+#[cfg(test)]
+mod update_error_tests {
+    use super::classify_update_error;
+
+    /// TLA fail-closed: 泛化错误不得被误报为签名失败
+    #[test]
+    fn tla_failed_classification_is_fail_closed() {
+        // 反例(修复前): "failed to verify download" 含 verify ⇒ is_sig=true (误报)
+        let (stage, is_sig) = classify_update_error("failed to verify download: timeout");
+        assert!(!is_sig, "网络错误不得误报签名失败");
+        assert_eq!(stage, "downloading");
+
+        // 明确签名错误才标 sig
+        let (stage, is_sig) = classify_update_error("Invalid signature");
+        assert!(is_sig);
+        assert_eq!(stage, "verifying");
+
+        // 未知错误落到 unknown, 不假装分类
+        let (stage, is_sig) = classify_update_error("some weird error");
+        assert!(!is_sig);
+        assert_eq!(stage, "unknown");
+    }
 }
