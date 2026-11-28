@@ -68,6 +68,7 @@ pub mod select;
 pub mod stream;
 pub mod theme;
 pub mod trace;
+pub mod update_box;
 pub mod width;
 
 /// 终端底层调用的跨平台兼容层。
