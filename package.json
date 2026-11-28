@@ -1,6 +1,6 @@
 {
   "name": "@bolloon/bolloon-agent",
-  "version": "0.7.12",
+  "version": "0.7.13",
   "type": "module",
   "description": "Bolloon Rust native agent — P2P AI document agent",
   "main": "./bin/bolloon-native.js",
