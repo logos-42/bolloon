@@ -8821,7 +8821,16 @@ pub async fn contact_nodes(State(st): State<AppState>) -> Json<serde_json::Value
                     .to_string();
                 (true, host, via.to_string())
             }
-            Err(e) => (false, String::new(), format!("unreachable: {e}")),
+            Err(e) => {
+                // 可操作诊断: 区分「本机未登记对端」与「登记了但对方不在线」,
+                // 不再只给一句笼统的 unreachable。
+                let hint = if peers.is_empty() {
+                    "先交换 /api/contacts/invite 连接码，并在设置页粘贴对方基址"
+                } else {
+                    "对方不在线或地址不可达；确认双方均执行 /api/phone/bind 且开了 DIAP/DHT"
+                };
+                (false, String::new(), format!("unreachable · {hint} · {e}"))
+            }
         };
         // 能力: 本机所有智能体授予该 DID 的 caps 并集
         let caps = {

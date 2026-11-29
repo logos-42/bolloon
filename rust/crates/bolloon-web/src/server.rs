@@ -6038,6 +6038,15 @@ mod route_tests {
                     .unwrap()
             };
 
+            // 0) 节点能力名单: 新 home 无联系人时也是合法空表 (不是 404/报错)
+            let nodes0 = get_json("/api/contacts/nodes");
+            assert_eq!(nodes0["ok"], serde_json::json!(true), "{nodes0}");
+            assert!(nodes0["items"].as_array().unwrap().is_empty(), "{nodes0}");
+            assert!(
+                nodes0["note"].as_str().unwrap_or("").contains("local-grants"),
+                "能力来源必须如实标注: {nodes0}"
+            );
+
             // 1) 起手是空的
             let empty = get_json("/api/contacts");
             assert!(
@@ -6051,6 +6060,19 @@ mod route_tests {
                 serde_json::json!({ "did": "did:pi:AAA111", "name": "老李" }),
             );
             assert_eq!(a["ok"], serde_json::json!(true), "{a}");
+            // 节点名单应包含刚加的联系人, 未连通时给可操作诊断而非隐藏
+            let nodes1 = get_json("/api/contacts/nodes");
+            let item = nodes1["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["did"] == "did:pi:AAA111")
+                .expect("联系人应出现在节点名单");
+            assert_eq!(item["reachable"], serde_json::json!(false), "{item}");
+            assert!(
+                item["via"].as_str().unwrap_or("").contains("unreachable"),
+                "未连通要如实标注: {item}"
+            );
             post_json(
                 "/api/contacts/set",
                 serde_json::json!({ "did": "did:pi:BBB222", "name": "Leo" }),
