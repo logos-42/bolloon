@@ -702,12 +702,19 @@ function speak(text){
 
 /* 联系人 */
 async function loadContacts(){
-  const d=await api.get('/api/contacts');S.contacts=d.items||[];
+  const [d,nodes]=await Promise.all([api.get('/api/contacts'),api.get('/api/contacts/nodes').catch(()=>({items:[]}))]);
+  S.contacts=d.items||[];
+  const byDid=new Map((nodes.items||[]).map(n=>[n.did,n]));
   const q=($('#contactSearch').value||'').trim().toLowerCase();
   const list=S.contacts.filter(c=>!q||String(c.name||'').toLowerCase().includes(q)||String(c.did||'').toLowerCase().includes(q));
   $('#contactList').innerHTML=list.length?list.map(c=>{
     const n=c.name||c.did||'未命名';
-    return '<button class="item" data-contact="'+esc(c.did||'')+'"><span class="av">'+esc((n[0]||'?').toUpperCase())+'</span><span class="grow"><span class="t truncate">'+esc(n)+'</span><span class="d truncate">'+esc(c.did||'')+'</span></span><span class="badge">'+(c.source==='friend'?'好友':'联系人')+'</span></button>';
+    const node=byDid.get(c.did);
+    // 节点能力: reachable + via + caps; 未连通如实显示 (能力来自本机授权白名单)
+    const cap=(node&&node.reachable)
+      ? '● '+esc(node.via||'已连通')+(node.capabilities&&node.capabilities.length?' · '+esc(node.capabilities.join(',')):' · 无授权能力')
+      : '○ 未连通'+(node&&node.via&&node.via.startsWith('unreachable')?' · 先交换连接码':'');
+    return '<button class="item" data-contact="'+esc(c.did||'')+'"><span class="av">'+esc((n[0]||'?').toUpperCase())+'</span><span class="grow"><span class="t truncate">'+esc(n)+'</span><span class="d truncate">'+esc(c.did||'')+'</span><span class="d truncate" style="color:var(--accent,#8fbc71)">'+cap+'</span></span><span class="badge">'+(c.source==='friend'?'好友':'联系人')+'</span></button>';
   }).join(''):'<div class="empty"><b>还没有联系人</b>点右上角 + 添加</div>';
   const req=d.requests_in||[];
   $('#requestList').innerHTML=req.length?req.map(r=>'<div class="item"><span class="av">!</span><span class="grow"><span class="t">'+esc(r.name||r.did||'请求')+'</span><span class="d">等待你确认</span></span></div>').join(''):'<div class="empty">没有待处理请求</div>';

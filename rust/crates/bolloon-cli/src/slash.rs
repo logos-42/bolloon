@@ -741,6 +741,13 @@ const RAW: &[Spec] = &[
         Ready,
     ),
     s(
+        "/phone",
+        C_DATA,
+        "/phone [status]",
+        "手机号绑定状态 (绑定请在 Web UI 调 /api/phone/bind; 未绑定则对端凭手机号查不到你)",
+        Ready,
+    ),
+    s(
         "/call",
         C_DATA,
         "/call [status|dial <+E164> <原因>]",
@@ -1194,6 +1201,7 @@ mod tests {
             "/contacts",
             "/call",
             "/pty",
+            "/phone",
         ];
         for name in required {
             assert!(find(name).is_some(), "命令面漏了 {name}");
@@ -1298,7 +1306,7 @@ mod tests {
         let ready = specs().iter().filter(|s| s.status.is_ready()).count();
         // 含别名 (别名继承本体状态), 所以这个数 > "真命令数"
         assert_eq!(
-            ready, 69,
+            ready, 70,
             "Ready 命令数变了: {ready} (改了就在这里同步口径)"
         );
     }
@@ -1324,6 +1332,7 @@ mod tests {
             "/contacts",
             "/call",
             "/pty",
+            "/phone",
         ] {
             let sp = find(name).unwrap_or_else(|| panic!("{name} 没注册"));
             assert!(sp.status.is_ready(), "{name} 不是 Ready");

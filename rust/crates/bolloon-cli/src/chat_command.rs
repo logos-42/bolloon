@@ -1229,6 +1229,7 @@ impl ChatSession {
             "/web_fetch" => Cmd::Say(web_fetch_lines(args).await),
             "/mail" => Cmd::Say(mail_lines(args).await),
             "/contacts" => Cmd::Say(contacts_lines(args).await),
+            "/phone" => Cmd::Say(phone_lines(args)),
             "/call" => Cmd::Say(call_lines(args).await),
             "/pty" => Cmd::Say(pty_lines(args).await),
             "/profile" => Cmd::Say(self.profile_lines()),
@@ -3257,6 +3258,53 @@ async fn mail_lines(args: &str) -> Vec<String> {
 }
 
 /// `/contacts` — 通讯录导入(vCard/CSV)与查询, 直连 crate, 本地文件。
+/// `/phone [status]` — 手机号绑定状态（真验签，不重签自证）。
+/// 绑定本身请在 Web UI 调 `POST /api/phone/bind`（那里才会发布盲索引+gossip+DHT）。
+fn phone_lines(args: &str) -> Vec<String> {
+    use bolloon_agent::home::BolloonHome;
+
+    let home = BolloonHome::resolve();
+    let path = home.root().join("phone_binding.json");
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return vec![
+            "✗ 本机还没绑定手机号 — 对端凭手机号查不到你".to_string(),
+            "  绑定请在 Web UI: POST /api/phone/bind {\"phone\":\"...\"}".to_string(),
+            "  或在设置页填手机号；绑定会发布盲索引 + gossip + DHT".to_string(),
+        ];
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return vec!["✗ phone_binding.json 不是合法 JSON".to_string()];
+    };
+    let phone = v["phone"].as_str().unwrap_or("");
+    let did = v["did"].as_str().unwrap_or("");
+    let signed = v["signed"].as_str().unwrap_or("");
+    let sig = v["signature"].as_str().unwrap_or("");
+    let pk = v["public_key"].as_str().unwrap_or("");
+    // 真验签: 用落盘公钥验落盘签名, 不信文件里的 verified 字段
+    let verified = (|| {
+        let s = hex::decode(sig).ok()?;
+        let p = hex::decode(pk).ok()?;
+        let key: [u8; 32] = p.as_slice().try_into().ok()?;
+        let sig64: [u8; 64] = s.as_slice().try_into().ok()?;
+        Some(bolloon_p2p::KeyPair::verify(&key, signed.as_bytes(), &sig64))
+    })()
+    .unwrap_or(false);
+    let masked = if phone.len() >= 7 {
+        format!("{}****{}", &phone[..3], &phone[phone.len() - 4..])
+    } else {
+        "****".into()
+    };
+    let mut out = vec![
+        format!("手机号: {masked}"),
+        format!("DID: {did}"),
+        format!("绑定签名: {}", if verified { "✓ 有效" } else { "✗ 无效 (文件可能被改)" }),
+    ];
+    if args.trim() == "status" || args.trim().is_empty() {
+        out.push("提示: 对方凭手机号能否查到你, 还取决于双方是否交换过连接码 / 是否开了 DIAP+DHT".into());
+    }
+    out
+}
+
 async fn contacts_lines(args: &str) -> Vec<String> {
     use bolloon_agent::mail::ContactsPort;
     use bolloon_agent::mail::adapters::vcard::{

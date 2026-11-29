@@ -986,6 +986,7 @@ pub fn app(state: AppState) -> Router {
         )
         // 通讯录 (2026-10-28): 网页端/APP 端统一的联系人搜索面 — 手机号走跨机目录, 名称走本机名片本
         .route("/api/contacts", get(crate::native::contact_list))
+        .route("/api/contacts/nodes", get(crate::native::contact_nodes))
         .route("/api/contacts/set", post(crate::native::contact_set))
         .route("/api/contacts/search", post(crate::native::contact_search))
         .route(

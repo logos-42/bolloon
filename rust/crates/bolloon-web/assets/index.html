@@ -5459,8 +5459,11 @@ async function ctSearch() {
   box.innerHTML = '<div class="ct-head">搜索中…</div>';
   if (st) st.textContent = "";
   try {
-    const r = await api("/api/contacts/search", { method: "POST", body: JSON.stringify({ query: q }) });
-    ctRender(r, q);
+    const [r,nodes] = await Promise.all([
+      api("/api/contacts/search", { method: "POST", body: JSON.stringify({ query: q }) }),
+      api("/api/contacts/nodes").catch(() => ({ items: [] }))
+    ]);
+    ctRender(r, q, nodes);
   } catch (e) {
     box.innerHTML = '<div class="ct-head">搜索失败: ' + escapeHTML(String((e && e.message) || e)) + "</div>";
   }
@@ -5488,18 +5491,31 @@ function ctCard(did, name, sub, kind, verified) {
   </div>`;
 }
 
-function ctRender(r, q) {
+function ctRender(r, q, nodes) {
   const box = $("ctResults");
   if (!box) return;
   const rows = [];
+  const byDid = new Map(((nodes && nodes.items) || []).map(n => [n.did, n]));
+  // 节点能力行: reachable + via + caps (能力来自本机授权白名单, 不是远端广播)
+  const nodeLine = (did) => {
+    const n = byDid.get(did);
+    if (!n) return "";
+    if (n.reachable) {
+      const caps = (n.capabilities || []).join(",") || "无授权能力";
+      return "● 节点可达 · " + escapeHTML(n.via || "已连通") + " · " + escapeHTML(caps);
+    }
+    return "○ 未连通 · " + escapeHTML(n.via || "先交换连接码");
+  };
   const d = r.directory;
   if (d && d.did) {
     const via = d.via || (d.cross_machine ? "跨机命中 (另一台机器)" : "本机目录命中");
     const sign = d.verified ? "归属已验签" : "归属未验签";
-    rows.push(ctCard(d.did, d.name, via + " · " + sign, "directory", d.verified === true));
+    const nl = nodeLine(d.did);
+    rows.push(ctCard(d.did, d.name, via + " · " + sign + (nl ? " · " + nl : ""), "directory", d.verified === true));
   }
   for (const c of (r.locals || [])) {
-    rows.push(ctCard(c.did, c.name, c.is_friend ? "联系人 · 已是好友" : "联系人", "contact", true));
+    const nl = nodeLine(c.did);
+    rows.push(ctCard(c.did, c.name, (c.is_friend ? "联系人 · 已是好友" : "联系人") + (nl ? " · " + nl : ""), "contact", true));
   }
   const notes = (r.notes || []).length
     ? `<div class="ct-head">${escapeHTML((r.notes || []).join(" · "))}</div>`

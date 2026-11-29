@@ -8785,6 +8785,79 @@ pub async fn contact_list(State(st): State<AppState>) -> Json<serde_json::Value>
     }))
 }
 
+/// GET /api/contacts/nodes → 通讯录每个联系人的「节点可达性 + 能力名单」。
+///
+/// 诚实边界（2026-11-29）：
+/// - 能力来自**本机** `agent_grants` 白名单（本机智能体授予该好友的能力），
+///   不是远端节点广播的能力 —— 本项目目前没有跨机能力广播端点。
+/// - reachable 由 `peer_url_for_did` 真查（已登记 HTTP / DIAP hub），不猜。
+/// - 未连通的联系人照样返回，reachable=false + reason，前端显示「未连通」而不是消失。
+pub async fn contact_nodes(State(st): State<AppState>) -> Json<serde_json::Value> {
+    let (items, peers) = {
+        let fs = st.forge.lock().await;
+        let cards = bolloon_agent::contacts::merge_directory_view(&fs.contacts, fs.friends.friends());
+        (cards, fs.directory_peers.clone())
+    };
+    let mut out = Vec::new();
+    for c in items {
+        let did = c.did.clone();
+        // 可达性: 真查已登记对端 (peer_url_for_did 内部走 peer_json ⇒ DIAP 自动隧道)
+        let (reachable, node_addr, via) = match peer_url_for_did(&st, &did).await {
+            Ok(url) => {
+                let via = if url.contains("diap-") {
+                    "diap"
+                } else if url.starts_with("http") {
+                    "http"
+                } else {
+                    "quic"
+                };
+                // 只回显主机部分，不泄露路径/内网细节
+                let host = url
+                    .trim_start_matches("http://")
+                    .trim_start_matches("https://")
+                    .split('/')
+                    .next()
+                    .unwrap_or(&url)
+                    .to_string();
+                (true, host, via.to_string())
+            }
+            Err(e) => (false, String::new(), format!("unreachable: {e}")),
+        };
+        // 能力: 本机所有智能体授予该 DID 的 caps 并集
+        let caps = {
+            let fs = st.forge.lock().await;
+            let mut set: Vec<String> = Vec::new();
+            for grants in fs.agent_grants.values() {
+                if let Some(g) = grants.get(&did) {
+                    for cap in g {
+                        if !set.contains(cap) {
+                            set.push(cap.clone());
+                        }
+                    }
+                }
+            }
+            set
+        };
+        out.push(serde_json::json!({
+            "did": did,
+            "name": c.name,
+            "source": c.source,
+            "reachable": reachable,
+            "node_addr": node_addr,
+            "via": via,
+            "capabilities": caps,
+            "capability_source": "local-grants",
+            "registered_peers": peers.len(),
+        }));
+    }
+    Json(serde_json::json!({
+        "ok": true,
+        "items": out,
+        "allowed_caps": GRANT_CAPS,
+        "note": "能力为本机授权白名单 (local-grants); 项目暂无远端能力广播端点"
+    }))
+}
+
 /// POST /api/contacts/set { did, name } → 写/改备注名
 pub async fn contact_set(
     State(st): State<AppState>,
