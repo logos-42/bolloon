@@ -7130,14 +7130,29 @@ pub async fn world_cards_protocol(State(st): State<AppState>) -> Json<serde_json
 pub async fn quic_addr(State(st): State<AppState>) -> Json<serde_json::Value> {
     match &st.quic {
         Some(q) => {
-            let addr = q
+            let mut addr = q
                 .node_addr()
                 .await
-                .map(|a| a.to_string())
-                .unwrap_or_else(|_| String::new());
-            // 2026-10-30: 必须同时给 did —— 调用方 (node_connect / friend_agents) 靠它认领「哪个基址是哪个好友」
-            // 只有 addr 时 fetch_remote_did 永远拿不到 did ⇒ 跨机加好友/跨机对话全断 (此前正是如此)。
-            Json(serde_json::json!({ "ok": true, "addr": addr, "did": st.identity.did.as_str() }))
+                .unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap());
+            // 2026-11-30: node_addr() 对 0.0.0.0 返回 loopback —— 跨机时对方 add_peer 后
+            // 会连到自己本机, 表现为「能连上但没点对点通讯」。
+            // 用 BOLLOON_ADVERTISE_IP 显式配置优先, 否则 UDP 探出口 IP (NAT 内精确到 LAN IP)。
+            let (ip_source, ip) = advertise_ip();
+            if addr.ip().is_loopback() {
+                if let Some(ip) = ip {
+                    addr.set_ip(ip);
+                }
+            }
+            // 2026-10-30: 必须同时给 did —— 调用方靠它认领「哪个基址是哪个好友」。
+            Json(serde_json::json!({
+                "ok": true,
+                "addr": addr.to_string(),
+                "did": st.identity.did.as_str(),
+                "ip_source": ip_source,
+                "note": if addr.ip().is_loopback() {
+                    "advertise 仍是 loopback —— 跨机直连不可用, 设 BOLLOON_ADVERTISE_IP 或使用 DIAP"
+                } else { "对外可达地址" },
+            }))
         }
         None => Json(serde_json::json!({ "ok": false, "error": "QUIC 传输未启用" })),
     }
@@ -9131,12 +9146,19 @@ async fn register_discovered(st: &AppState, _rec: &serde_json::Value, kind: &str
                 .take(12)
                 .collect();
             let url = format!("http://diap-{tag}:54188");
-            hub.register(&url, _rec["diap"].clone()).await;
+            let diap_addr = _rec["diap"].clone();
+            hub.register(&url, diap_addr.clone()).await;
+            let did = _rec["did"].as_str().unwrap_or_default().to_string();
             let mut fs = st.forge.lock().await;
             if !fs.directory_peers.iter().any(|p| p == &url) {
                 fs.directory_peers.push(url.clone());
                 fs.save(&data_dir());
             }
+            drop(fs);
+            // 2026-11-30: 发现到的 DIAP 地址必须持久化 —— 以前只写内存 hub + 伪 URL,
+            // 重启后 hub 空、伪 URL HTTP 不可达 ⇒ 手机号发现形同虚设。
+            // device-sync.json 是启动时唯一会 restore_diap 的真源。
+            crate::device_sync::register(st, &url, &did, Some(diap_addr));
         }
     }
     let _ = (st, kind, value);
@@ -9198,6 +9220,25 @@ fn self_reachable_base() -> (String, String) {
     match ip {
         Some(ip) if !ip.is_loopback() => (format!("http://{ip}:{port}"), "lan".into()),
         _ => (format!("http://127.0.0.1:{port}"), "loopback".into()),
+    }
+}
+
+/// 对外 advertise 的 IP: 显式 `BOLLOON_ADVERTISE_IP` 优先, 否则 UDP 探出口。
+/// 返回 (来源标签, IP) —— 来源如实给前端/对端, 不把 loopback 冒充 LAN。
+pub(crate) fn advertise_ip() -> (&'static str, Option<std::net::IpAddr>) {
+    if let Ok(s) = std::env::var("BOLLOON_ADVERTISE_IP") {
+        if let Ok(ip) = s.trim().parse::<std::net::IpAddr>() {
+            return ("env:BOLLOON_ADVERTISE_IP", Some(ip));
+        }
+    }
+    // UDP connect 不发包, 只让内核选出口网卡 ⇒ 拿到 LAN IP
+    let ip = std::net::UdpSocket::bind("0.0.0.0:0").ok().and_then(|s| {
+        s.connect("8.8.8.8:80").ok()?;
+        s.local_addr().ok().map(|a| a.ip())
+    });
+    match ip {
+        Some(ip) if !ip.is_loopback() && !ip.is_unspecified() => ("udp-probe", Some(ip)),
+        _ => ("loopback", None),
     }
 }
 
@@ -9318,6 +9359,36 @@ pub async fn contact_accept_invite(
         .contacts
         .upsert(&did, &display, "invite", now_ms())
         .is_ok();
+    // 2026-11-30 一键引导: 默认给新好友授予本机所有智能体的最小能力 `chat`,
+    // 解决「连上了但拿不到对方智能体」——对端也会这样授权我方 DID, 双向即可列举。
+    // 只授 chat, 不擅自给 shell/trust/payment; auto_grant=[] 可关, 或传字符串数组自定义。
+    let auto_caps: Vec<String> = if req["auto_grant"].is_array() {
+        req["auto_grant"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+            .filter(|s| GRANT_CAPS.contains(&s.as_str()))
+            .collect()
+    } else if req["auto_grant"].as_bool().unwrap_or(true) {
+        vec!["chat".to_string()]
+    } else {
+        Vec::new()
+    };
+    let mut granted_agents = Vec::new();
+    if !auto_caps.is_empty() {
+        let agent_ids: Vec<String> = fs.agents.iter().map(|a| a.id.clone()).collect();
+        for aid in agent_ids {
+            let m = fs.agent_grants.entry(aid.clone()).or_default();
+            let existing = m.entry(did.clone()).or_default();
+            for cap in &auto_caps {
+                if !existing.contains(cap) {
+                    existing.push(cap.clone());
+                }
+            }
+            granted_agents.push(aid);
+        }
+    }
     fs.save(&data_dir());
     Json(serde_json::json!({
         "ok": true,
@@ -9326,9 +9397,11 @@ pub async fn contact_accept_invite(
         "url": url,
         "friend_added": accepted,
         "named": named,
+        "auto_granted_caps": auto_caps,
+        "auto_granted_agents": granted_agents,
         "topic_hex": bolloon_agent::directory::discovery_topic_hex(&phone),
-        "note": "已登记对方地址并加为好友; 现在可以用手机号搜到/连到对方",
-        "next": "把你的「我的连接码」发给对方也粘贴一次 ⇒ 双向完成",
+        "note": "已登记地址+加好友+自动授权 chat; 现在可跨机列举对方智能体",
+        "next": "把你的「我的连接码」发给对方也粘贴一次 ⇒ 双向完成 (之后凭手机号即可重连)",
     }))
 }
 
@@ -11189,6 +11262,72 @@ pub(crate) async fn peer_json(
     }
 }
 
+/// GET /api/friends/{did}/agents/diagnose → 四步诊断「为什么拿不到对方智能体」
+///
+/// 四步: ① 本机好友 ② 地址可达 ③ 对端也把本机当好友 ④ 对端授权了 caps。
+/// 每步都有 step / ok / fix, 前端可逐步引导, 不把失败笼统说成「连不上」。
+pub async fn friend_agents_diagnose(
+    AxumPath(did): AxumPath<String>,
+    State(st): State<AppState>,
+) -> Json<serde_json::Value> {
+    let did = did.trim().to_string();
+    let mut steps = Vec::new();
+    let mut push = |name: &str, ok: bool, detail: String, fix: &str| {
+        steps.push(serde_json::json!({
+            "step": name, "ok": ok, "detail": detail,
+            "fix": if ok { "" } else { fix }
+        }));
+    };
+
+    // ① 本机好友
+    let friend = is_local_friend(&st, &did).await;
+    push("local_friend", friend,
+        if friend { "本机已加为好友" } else { "本机没加对方为好友" }.into(),
+        "交换 /api/contacts/invite 连接码后 accept-invite，或 POST /api/contacts/connect");
+    if !friend {
+        return Json(serde_json::json!({ "ok": false, "steps": steps, "next": "local_friend" }));
+    }
+
+    // ② 地址可达
+    let url = match peer_url_for_did(&st, &did).await {
+        Ok(u) => u,
+        Err(e) => {
+            push("address", false, e, "确认对方在线；首次需连接码或双方 /api/phone/bind + DIAP/DHT");
+            return Json(serde_json::json!({ "ok": false, "steps": steps, "next": "address" }));
+        }
+    };
+    push("address", true, format!("可达基址: {url}"), "");
+
+    // ③ 对端是否也把本机当好友 (通过 /api/agents/public?did=我方 的 ok 判断)
+    let our_did = st.identity.did.as_str().to_string();
+    let probe_url = format!("{url}/api/agents/public?did={}", urlencode(&our_did));
+    let probe = peer_json("GET", probe_url, None).await;
+    match &probe {
+        Ok(v) if v["ok"].as_bool().unwrap_or(false) => {
+            push("peer_friend", true, "对端认可本机 DID 为好友".into(), "");
+            let n = v["agents"].as_array().map(|a| a.len()).unwrap_or(0);
+            push("grant", n > 0, format!("对端开放 {n} 个智能体"),
+                "在对端 POST /api/agents/{id}/grants {\"did\":\"我方DID\",\"caps\":[\"chat\"]}");
+            Json(serde_json::json!({
+                "ok": n > 0, "steps": steps,
+                "next": if n > 0 { "done" } else { "grant" },
+                "agents": v["agents"].clone(),
+            }))
+        }
+        Ok(v) => {
+            let reason = v["error"].as_str().unwrap_or("对端拒绝");
+            push("peer_friend", false, reason.into(),
+                "对端需把本机 DID 加为好友；且双方配 BOLLOON_PUBLIC_URL 让 connect 自动互加");
+            Json(serde_json::json!({ "ok": false, "steps": steps, "next": "peer_friend" }))
+        }
+        Err(e) => {
+            push("peer_friend", false, e.clone(),
+                "对端不可达 — 检查是否在线 / DIAP 是否启用 (BOLLOON_DIAP=1)");
+            Json(serde_json::json!({ "ok": false, "steps": steps, "next": "peer_friend" }))
+        }
+    }
+}
+
 /// GET /api/friends/{did}/agents → 对方开放的智能体 (跨机; 本机只做转发, 不缓存不伪造)
 pub async fn friend_agents(
     AxumPath(did): AxumPath<String>,
@@ -11196,11 +11335,16 @@ pub async fn friend_agents(
 ) -> Json<serde_json::Value> {
     let did = did.trim().to_string();
     if !is_local_friend(&st, &did).await {
-        return Json(serde_json::json!({ "ok": false, "agents": [], "note": "不是本机好友" }));
+        return Json(serde_json::json!({
+            "ok": false, "agents": [], "step": "friend",
+            "note": "不是本机好友 — 先交换连接码 /api/contacts/invite → accept-invite"
+        }));
     }
     let url = match peer_url_for_did(&st, &did).await {
         Ok(u) => u,
-        Err(e) => return Json(serde_json::json!({ "ok": false, "agents": [], "note": e })),
+        Err(e) => return Json(serde_json::json!({
+            "ok": false, "agents": [], "step": "address", "note": e
+        })),
     };
     let our_did = st.identity.did.as_str().to_string();
     let u = format!("{url}/api/agents/public?did={}", urlencode(&our_did));
@@ -11209,7 +11353,8 @@ pub async fn friend_agents(
             if !v["ok"].as_bool().unwrap_or(false) {
                 return Json(serde_json::json!({
                     "ok": false, "agents": [], "peer": url,
-                    "note": v["error"].as_str().unwrap_or("对端拒绝了列举"),
+                    "step": "grant",
+                    "note": v["error"].as_str().unwrap_or("对端拒绝了列举 (多半没把本机 DID 加好友/没授权 caps)"),
                 }));
             }
             Json(serde_json::json!({
@@ -12215,6 +12360,16 @@ pub async fn update_log() -> Json<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// QUIC advertise: 返回值必须是合法 IP 或 None, 来源标签如实 (不设 env, 避免并行测试竞态)
+    #[test]
+    fn quic_advertise_ip_is_sane() {
+        let (src, ip) = advertise_ip();
+        assert!(matches!(src, "env:BOLLOON_ADVERTISE_IP" | "udp-probe" | "loopback"));
+        if let Some(ip) = ip {
+            assert!(!ip.is_unspecified(), "advertise 不能是 0.0.0.0/::");
+        }
+    }
 
     // ── TLA 规格: AuthDecision ──────────────────────────────────────
     // 状态变量: status ∈ {Pending, AllowOnce, AllowProject, AllowFull, Deny}

@@ -920,6 +920,10 @@ pub fn app(state: AppState) -> Router {
             "/api/friends/{did}/agents",
             get(crate::native::friend_agents),
         )
+        .route(
+            "/api/friends/{did}/agents/diagnose",
+            get(crate::native::friend_agents_diagnose),
+        )
         .route("/api/friends/{did}/chat", post(crate::native::friend_chat))
         .route(
             "/api/friends/{did}/chat/history",
