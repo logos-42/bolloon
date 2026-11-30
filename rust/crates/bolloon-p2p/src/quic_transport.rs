@@ -18,6 +18,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use bolloon_kernel::transport::{PeerInfo, Transport, TransportError, TransportMessage};
@@ -63,6 +64,13 @@ const KEY_DER: &[u8] = &[
     97, 189, 204, 47, 181, 236, 181, 189,
 ];
 
+/// RPC 处理器: (已验签的发送者 DID, params) → result(JSON)。
+/// 由 web 层注册, p2p 层只做传输; sender 来自信封签名, 调用方不可伪造。
+pub type RpcHandler = Arc<
+    dyn Fn(String, serde_json::Value) -> futures::future::BoxFuture<'static, serde_json::Value>
+        + Send + Sync,
+>;
+
 /// QUIC 直连传输节点 (单端点: 既收又发)
 pub struct QuicTransport {
     endpoint: Endpoint,
@@ -73,7 +81,12 @@ pub struct QuicTransport {
     notify: Arc<Notify>,
     /// 本节点身份 (给发出去的信封签名 —— **用户的 KeyPair**, 不是 agent 的)
     kp: KeyPair,
+    /// 点对点 RPC: method → handler (智能体列举/聊天等请求/响应, 不再借 HTTP URL)
+    rpc_handlers: Arc<Mutex<HashMap<String, RpcHandler>>>,
 }
+
+/// RPC 请求信封的 topic (与单向信封区分)
+pub const RPC_TOPIC: &str = "rpc.req";
 
 impl QuicTransport {
     /// 起一个 QUIC 端点 (随机端口), 同时能收能发
@@ -95,6 +108,7 @@ impl QuicTransport {
             seen: Arc::new(Mutex::new(HashSet::new())),
             notify: Arc::new(Notify::new()),
             kp: kp.clone(),
+            rpc_handlers: Arc::new(Mutex::new(HashMap::new())),
         };
         t.spawn_accept_loop();
         Ok(t)
@@ -120,6 +134,54 @@ impl QuicTransport {
         self.peers.lock().await.insert(did.to_string(), addr);
     }
 
+    /// 注册一个点对点 RPC 方法 (web 层调: agents.list / agents.chat 等)
+    pub async fn register_rpc<F>(&self, method: impl Into<String>, handler: F)
+    where
+        F: Fn(String, serde_json::Value) -> futures::future::BoxFuture<'static, serde_json::Value>
+            + Send + Sync + 'static,
+    {
+        self.rpc_handlers
+            .lock()
+            .await
+            .insert(method.into(), Arc::new(handler));
+    }
+
+    /// 点对点 RPC: did → SocketAddr → QUIC 请求/响应。
+    /// 请求信封用本机 KeyPair 签名 (对端验签), 响应在同一 stream 回写。
+    pub async fn rpc(
+        &self,
+        to_did: &str,
+        method: &str,
+        params: serde_json::Value,
+        timeout: Duration,
+    ) -> anyhow::Result<serde_json::Value> {
+        let addr = {
+            let peers = self.peers.lock().await;
+            peers.get(to_did).copied()
+        }
+        .ok_or_else(|| anyhow::anyhow!("QUIC 没有登记 DID {to_did} 的地址"))?;
+        let id = format!("{}-{}", now_ms(), uuid::Uuid::new_v4());
+        let env = SignedEnvelope::seal(
+            &self.kp,
+            RPC_TOPIC,
+            serde_json::json!({ "id": id, "method": method, "params": params }),
+            now_ms(),
+        );
+        let data = serde_json::to_vec(&env)?;
+        let conn = self.endpoint.connect(addr, "bolloon")?.await?;
+        let (mut send, mut recv) = conn.open_bi().await?;
+        send.write_all(&data).await?;
+        send.finish()?;
+        let buf = tokio::time::timeout(timeout, recv.read_to_end(MAX_MSG))
+            .await
+            .map_err(|_| anyhow::anyhow!("RPC {method} 超时"))??;
+        let resp: serde_json::Value = serde_json::from_slice(&buf)?;
+        if resp["id"].as_str() != Some(id.as_str()) {
+            anyhow::bail!("RPC 响应 id 不匹配 (串包)");
+        }
+        Ok(resp)
+    }
+
     /// 等待并取出一条已收信封 (编排/测试用)
     pub async fn recv(&self) -> SignedEnvelope {
         loop {
@@ -138,6 +200,7 @@ impl QuicTransport {
         let inbox = self.inbox.clone();
         let seen = self.seen.clone();
         let notify = self.notify.clone();
+        let rpc_handlers = self.rpc_handlers.clone();
         tokio::spawn(async move {
             while let Some(connecting) = ep.accept().await {
                 let conn = match connecting.await {
@@ -150,8 +213,9 @@ impl QuicTransport {
                 let inbox = inbox.clone();
                 let seen = seen.clone();
                 let notify = notify.clone();
+                let rpc_handlers = rpc_handlers.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = handle_conn(conn, inbox, seen, notify).await {
+                    if let Err(e) = handle_conn(conn, inbox, seen, notify, rpc_handlers).await {
                         tracing::warn!(err = %e, "QUIC 连接处理失败");
                     }
                 });
@@ -165,9 +229,10 @@ async fn handle_conn(
     inbox: Arc<Mutex<Vec<SignedEnvelope>>>,
     seen: Arc<Mutex<HashSet<String>>>,
     notify: Arc<Notify>,
+    rpc_handlers: Arc<Mutex<HashMap<String, RpcHandler>>>,
 ) -> anyhow::Result<()> {
     loop {
-        let (_send, mut recv) = match conn.accept_bi().await {
+        let (mut send, mut recv) = match conn.accept_bi().await {
             Ok(x) => x,
             Err(_) => break, // 对端关门 / 流结束
         };
@@ -191,6 +256,26 @@ async fn handle_conn(
         if env.verify().is_err() {
             tracing::warn!("QUIC 信封验签失败, 丢弃 (拒伪造)");
             continue;
+        }
+        // RPC: 请求信封已验签; 调注册的 handler, 同一 stream 回写 response。
+        // 不走 inbox/seen (RPC 是一次性请求, 不做消息去重)。
+        if env.topic == RPC_TOPIC {
+            let req = env.payload.clone();
+            let method = req["method"].as_str().unwrap_or_default().to_string();
+            let id = req["id"].as_str().unwrap_or_default().to_string();
+            let handler = rpc_handlers.lock().await.get(&method).cloned();
+            // sender 取自已验签信封 — 请求体里的 did 一律不信, 防冒充
+            let sender = env.sender.clone();
+            let resp = match handler {
+                Some(h) => h(sender, req["params"].clone()).await,
+                None => serde_json::json!({ "ok": false, "error": format!("未注册 RPC: {method}") }),
+            };
+            let mut body = resp;
+            body["id"] = serde_json::json!(id);
+            let out = serde_json::to_vec(&body).unwrap_or_else(|_| br#"{"ok":false}"#.to_vec());
+            let _ = send.write_all(&out).await;
+            let _ = send.finish();
+            continue; // 不 conn.close, 让对端 read_to_end 拿到响应
         }
         let hash = env.content_hash();
         let fresh = seen.lock().await.insert(hash);
@@ -335,5 +420,50 @@ mod tests {
         assert!(env.verify().is_ok(), "对端验签必须过");
         assert_eq!(env.sender, kp_a.did.as_str());
         assert_eq!(env.payload["text"], "你好, 我是 A (走 QUIC 直连)");
+    }
+
+    /// QUIC RPC: 请求/响应同 stream 配对, sender 取自验签信封不可伪造
+    #[tokio::test]
+    async fn quic_rpc_roundtrip_with_verified_sender() {
+        let kp_a = KeyPair::from_seed(&[11u8; 32]);
+        let kp_b = KeyPair::from_seed(&[12u8; 32]);
+        let a = QuicTransport::new(&kp_a).await.unwrap();
+        let b = QuicTransport::new(&kp_b).await.unwrap();
+        let b_addr = b.node_addr().await.unwrap();
+        a.add_peer(kp_b.did.as_str(), b_addr).await;
+
+        // B 注册 handler: 只信任框架传入的 sender (已验签), 忽略 params 里的伪造 did
+        b.register_rpc("whoami", |sender, params| {
+            Box::pin(async move {
+                let fake = params["did"].as_str().unwrap_or("");
+                json!({
+                    "ok": true,
+                    "sender": sender,
+                    "fake_did_ignored": fake,
+                })
+            })
+        })
+        .await;
+
+        let resp = a
+            .rpc(
+                kp_b.did.as_str(),
+                "whoami",
+                json!({ "did": "did:pi:FAKE" }),
+                Duration::from_secs(5),
+            )
+            .await
+            .expect("RPC 应成功");
+        assert_eq!(resp["ok"], json!(true));
+        assert_eq!(resp["sender"], json!(kp_a.did.as_str()), "sender 必须是验签后的 A");
+        assert_eq!(resp["fake_did_ignored"], json!("did:pi:FAKE"), "params 里的假 did 被忽略");
+
+        // 未注册的方法返回 ok:false 而不是挂死
+        let bad = a
+            .rpc(kp_b.did.as_str(), "no.such", json!({}), Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(bad["ok"], json!(false));
+        assert!(bad["error"].as_str().unwrap().contains("未注册"));
     }
 }

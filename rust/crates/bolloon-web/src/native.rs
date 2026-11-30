@@ -10993,6 +10993,64 @@ async fn is_local_friend(st: &AppState, did: &str) -> bool {
     fs.friends.friends().iter().any(|d| d == did)
 }
 
+/// QUIC RPC method 名 (与 HTTP 路径解耦)
+pub const RPC_AGENTS_LIST: &str = "agents.list";
+pub const RPC_AGENTS_CHAT: &str = "agents.chat";
+
+/// 启动时在 QUIC 端点注册本机 RPC handler — 对端凭 DID 直连调用, 不经 HTTP URL。
+pub fn register_quic_rpc(st: &crate::server::AppState) {
+    #[cfg(feature = "quic-transport")]
+    if let Some(q) = &st.quic {
+        let st_list = st.clone();
+        let q_list = q.clone();
+        tokio::spawn(async move {
+            q_list
+                .register_rpc(RPC_AGENTS_LIST, move |sender, params| {
+                    let st = st_list.clone();
+                    Box::pin(async move {
+                        let mut map = std::collections::HashMap::new();
+                        // 只用已验签的 sender DID, 不信 params 里的 did (防冒充查询)
+                        let _ = params;
+                        map.insert("did".to_string(), sender);
+                        let r = agents_public(
+                            axum::extract::State(st),
+                            axum::extract::Query(map),
+                        )
+                        .await;
+                        r.0
+                    })
+                })
+                .await;
+        });
+
+        let st_chat = st.clone();
+        let q_chat = q.clone();
+        tokio::spawn(async move {
+            q_chat
+                .register_rpc(RPC_AGENTS_CHAT, move |sender, params| {
+                    let st = st_chat.clone();
+                    Box::pin(async move {
+                        // 信封 sender 必须等于业务签名里的 from_did — 防重放/冒充
+                        if params["from_did"].as_str() != Some(sender.as_str()) {
+                            return serde_json::json!({
+                                "ok": false, "error": "RPC sender 与 from_did 不一致 (拒冒充)"
+                            });
+                        }
+                        let r = agents_public_chat(
+                            axum::extract::State(st),
+                            axum::extract::Json(params),
+                        )
+                        .await;
+                        r.0
+                    })
+                })
+                .await;
+        });
+    }
+    #[cfg(not(feature = "quic-transport"))]
+    let _ = st;
+}
+
 /// GET /api/agents/public?did=<来访者> → 本机对好友开放的智能体 (给对端代理面用)
 pub async fn agents_public(
     State(st): State<AppState>,
@@ -11347,6 +11405,30 @@ pub async fn friend_agents(
         })),
     };
     let our_did = st.identity.did.as_str().to_string();
+
+    // 2026-11-30: QUIC 点对点优先 (did → SocketAddr → rpc), 失败回落 HTTP/DIAP。
+    #[cfg(feature = "quic-transport")]
+    if let Some(q) = &st.quic {
+        match q
+            .rpc(
+                &did,
+                RPC_AGENTS_LIST,
+                serde_json::json!({ "did": our_did }),
+                std::time::Duration::from_secs(8),
+            )
+            .await
+        {
+            Ok(v) if v["ok"].as_bool().unwrap_or(false) => {
+                return Json(serde_json::json!({
+                    "ok": true, "peer": url, "via": "quic",
+                    "agents": v["agents"].clone(), "note": "",
+                }));
+            }
+            Ok(v) => tracing::warn!("QUIC RPC agents.list 被拒: {:?}", v["error"]),
+            Err(e) => tracing::warn!("QUIC RPC agents.list 失败, 回落 HTTP/DIAP: {e}"),
+        }
+    }
+
     let u = format!("{url}/api/agents/public?did={}", urlencode(&our_did));
     match peer_json("GET", u, None).await {
         Ok(v) => {
@@ -11448,6 +11530,38 @@ pub(crate) async fn friend_chat_core(
             agent_id: agent_id.to_string(),
         },
     );
+    // 2026-11-30: QUIC 点对点优先 (did → SocketAddr → rpc), 失败回落 HTTP/DIAP。
+    #[cfg(feature = "quic-transport")]
+    if let Some(q) = &st.quic {
+        match q
+            .rpc(&did, RPC_AGENTS_CHAT, body.clone(), std::time::Duration::from_secs(30))
+            .await
+        {
+            Ok(v) if v["ok"].as_bool() == Some(true) => {
+                if let Some(reply) = v["reply"].as_str() {
+                    let _ = crate::cross_chat::append(
+                        &data_dir(),
+                        &crate::cross_chat::Turn {
+                            ts_ms: now_ms(),
+                            session_id: sid.clone(),
+                            peer_did: did.to_string(),
+                            direction: "in".into(),
+                            text: reply.to_string(),
+                            agent_id: agent_id.to_string(),
+                        },
+                    );
+                }
+                let mut out = v;
+                out["session_id"] = serde_json::json!(sid);
+                out["turn"] = serde_json::json!(crate::cross_chat::recent(&data_dir(), &sid, 1000).len());
+                out["via"] = serde_json::json!("quic");
+                return out;
+            }
+            Ok(v) => tracing::warn!("QUIC RPC agents.chat 被拒, 回落: {:?}", v["error"]),
+            Err(e) => tracing::warn!("QUIC RPC agents.chat 失败, 回落 HTTP/DIAP: {e}"),
+        }
+    }
+
     match peer_json("POST", format!("{url}/api/agents/public/chat"), Some(body)).await {
         Ok(v) => {
             // 只有真正 ok 且有 reply 才记「收到了」，不把错误响应写进对话历史

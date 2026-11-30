@@ -1653,6 +1653,9 @@ pub async fn serve_on(state: AppState, listener: tokio::net::TcpListener) -> any
                 });
                 tracing::info!("QUIC 端对端直连传输已启用 (收件端点已起)");
                 state.quic = Some(q.clone());
+                // 2026-11-30: 注册跨机智能体 RPC (agents.list / agents.chat) —
+                // 对端凭 DID 走 QUIC 点对点调用, 不再依赖 HTTP 基址。
+                crate::native::register_quic_rpc(&state);
                 // 直连全自动: 立即 + 周期把 directory_peers 的 QUIC 地址同步给直连端点,
                 // 之后 share 自动经 QUIC 直发, 不再依赖 HTTP 中继。
                 let st_sync = state.clone();
