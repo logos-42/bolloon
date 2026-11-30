@@ -1628,7 +1628,13 @@ pub async fn serve_on(state: AppState, listener: tokio::net::TcpListener) -> any
     #[cfg(feature = "quic-transport")]
     let state = {
         let mut state = state;
-        match bolloon_p2p::quic_transport::QuicTransport::new(&state.identity).await {
+        let quic_peers_path = crate::server::data_dir().join("quic-peers.json");
+        match bolloon_p2p::quic_transport::QuicTransport::new_with_store(
+            &state.identity,
+            Some(quic_peers_path),
+        )
+        .await
+        {
             Ok(q) => {
                 let q = std::sync::Arc::new(q);
                 let st = state.clone();

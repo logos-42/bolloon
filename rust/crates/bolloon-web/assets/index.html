@@ -5471,6 +5471,8 @@ async function ctSearch() {
 
 function ctCard(did, name, sub, kind, verified) {
   const label = (name && String(name).trim()) ? String(name) : shortDid(did);
+  // DID 完整显示 + 点击复制 (不截断, 用 title 和 data 属性承载全文)
+  const didFull = '<span class="ct-did-copy" data-copy-did="'+escapeHTML(did||'')+'" title="点击复制完整 DID" style="cursor:copy;word-break:break-all">'+escapeHTML(did||'')+'</span>';
   const renameBtn =
     `<button class="mini ct-act" data-act="rename" data-did="${escapeHTML(did || "")}">` +
     ((name && String(name).trim()) ? "改名" : "加备注") + "</button>";
@@ -5485,11 +5487,22 @@ function ctCard(did, name, sub, kind, verified) {
     <div class="ct-ava">${escapeHTML(String(label).slice(0, 1))}</div>
     <div class="ct-who">
       <div class="ct-name">${escapeHTML(label)}</div>
-      <div class="ct-sub">${escapeHTML(sub || "")}</div>
+      <div class="ct-sub">${escapeHTML(sub || "")}${did ? '<br>' + didFull : ''}</div>
     </div>
     <div class="ct-acts">${acts}</div>
   </div>`;
 }
+
+// DID 点击复制 (通讯录完整 DID 行; 不依赖全局 clipboard 权限)
+document.addEventListener('click',e=>{
+  const el=e.target.closest&&e.target.closest('[data-copy-did]');
+  if(!el)return;
+  e.preventDefault();e.stopPropagation();
+  const text=el.dataset.copyDid||'';if(!text)return;
+  const done=()=>{ if(window.toast)toast('DID 已复制'); };
+  if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(text).then(done).catch(()=>{});
+  else {const ta=document.createElement('textarea');ta.value=text;document.body.appendChild(ta);ta.select();try{document.execCommand('copy');done();}catch(_){}ta.remove();}
+});
 
 function ctRender(r, q, nodes) {
   const box = $("ctResults");

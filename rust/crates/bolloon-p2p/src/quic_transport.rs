@@ -17,6 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -83,14 +84,63 @@ pub struct QuicTransport {
     kp: KeyPair,
     /// 点对点 RPC: method → handler (智能体列举/聊天等请求/响应, 不再借 HTTP URL)
     rpc_handlers: Arc<Mutex<HashMap<String, RpcHandler>>>,
+    /// did → SocketAddr 的落盘路径 (None = 纯内存, 兼容旧调用/测试)
+    peers_path: Option<PathBuf>,
 }
 
 /// RPC 请求信封的 topic (与单向信封区分)
 pub const RPC_TOPIC: &str = "rpc.req";
 
+/// 从磁盘恢复 did→SocketAddr。损坏/不存在一律当空表, 不让启动失败。
+fn load_peers(path: &std::path::Path) -> HashMap<String, SocketAddr> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<HashMap<String, String>>(&t).ok())
+        .map(|m| {
+            m.into_iter()
+                .filter_map(|(did, addr)| addr.parse().ok().map(|a| (did, a)))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 落盘 did→SocketAddr (0600; 临时文件 + rename 原子替换, 避免半写)
+fn save_peers(path: &std::path::Path, peers: &HashMap<String, SocketAddr>) {
+    let m: HashMap<&str, String> = peers
+        .iter()
+        .map(|(d, a)| (d.as_str(), a.to_string()))
+        .collect();
+    let Ok(t) = serde_json::to_string_pretty(&m) else { return };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, t).is_err() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    let _ = std::fs::rename(&tmp, path);
+}
+
 impl QuicTransport {
-    /// 起一个 QUIC 端点 (随机端口), 同时能收能发
+    /// 起一个 QUIC 端点 (随机端口), 同时能收能发。纯内存 peer 表 (测试/CLI 兼容)。
     pub async fn new(kp: &KeyPair) -> anyhow::Result<Self> {
+        Self::new_with_store(kp, None).await
+    }
+
+    /// 起一个 QUIC 端点并启用 did→SocketAddr 落盘 (web 用)。
+    ///
+    /// 2026-11-30: 用户明确要求「QUIC SocketAddr 表持久, 我要直连」。
+    /// 旧实现只靠每 30s 从 directory_peers 重拉 HTTP —— 对端离线/HTTP 不可达就断。
+    /// 这里把已登记地址直接落盘, 启动时先加载, 之后仍可周期刷新覆盖。
+    pub async fn new_with_store(
+        kp: &KeyPair,
+        peers_path: Option<PathBuf>,
+    ) -> anyhow::Result<Self> {
         // 2026-11-13: DIAP/DHT 把 aws-lc-rs 带进依赖树后，rustls 在只跑 p2p 的进程里
         // 同时看到 ring + aws-lc-rs，无法自动决定 CryptoProvider ⇒ 首次建端点直接 panic。
         // 显式装 ring（与 quinn 的 rustls-ring、web 的 serve_on 是同一个后端）。
@@ -101,14 +151,19 @@ impl QuicTransport {
                 .map_err(|e| anyhow::anyhow!("QUIC bind: {e}"))?;
         // 同一个端点, 外出连接用"信任静态证书"的客户端配置
         endpoint.set_default_client_config(client_config);
+        let peers = match &peers_path {
+            Some(p) => load_peers(p),
+            None => HashMap::new(),
+        };
         let t = Self {
             endpoint,
-            peers: Mutex::new(HashMap::new()),
+            peers: Mutex::new(peers),
             inbox: Arc::new(Mutex::new(Vec::new())),
             seen: Arc::new(Mutex::new(HashSet::new())),
             notify: Arc::new(Notify::new()),
             kp: kp.clone(),
             rpc_handlers: Arc::new(Mutex::new(HashMap::new())),
+            peers_path,
         };
         t.spawn_accept_loop();
         Ok(t)
@@ -131,7 +186,11 @@ impl QuicTransport {
 
     /// 手动登记对端 (离线/测试: 直接喂 SocketAddr; 线上: 经 directory_peers 注册表下发)
     pub async fn add_peer(&self, did: &str, addr: SocketAddr) {
-        self.peers.lock().await.insert(did.to_string(), addr);
+        let mut peers = self.peers.lock().await;
+        peers.insert(did.to_string(), addr);
+        if let Some(p) = &self.peers_path {
+            save_peers(p, &peers);
+        }
     }
 
     /// 注册一个点对点 RPC 方法 (web 层调: agents.list / agents.chat 等)
@@ -420,6 +479,31 @@ mod tests {
         assert!(env.verify().is_ok(), "对端验签必须过");
         assert_eq!(env.sender, kp_a.did.as_str());
         assert_eq!(env.payload["text"], "你好, 我是 A (走 QUIC 直连)");
+    }
+
+    /// QUIC peer 表落盘 + 重启恢复 (用户要求「直连要持久」)
+    #[tokio::test]
+    async fn quic_peers_persist_across_restart() {
+        let kp = KeyPair::from_seed(&[21u8; 32]);
+        let dir = std::env::temp_dir().join(format!("bolloon-quic-peers-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("peers.json");
+        let _ = std::fs::remove_file(&path);
+
+        let a = QuicTransport::new_with_store(&kp, Some(path.clone()))
+            .await
+            .unwrap();
+        let addr: SocketAddr = "192.168.1.42:6789".parse().unwrap();
+        a.add_peer("did:pi:persist-test", addr).await;
+        assert!(path.exists(), "add_peer 必须落盘");
+
+        // 模拟重启: 新端点从同一路径恢复
+        let b = QuicTransport::new_with_store(&kp, Some(path.clone()))
+            .await
+            .unwrap();
+        let restored = b.peers.lock().await.get("did:pi:persist-test").copied();
+        assert_eq!(restored, Some(addr), "重启后 did→addr 必须恢复");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// QUIC RPC: 请求/响应同 stream 配对, sender 取自验签信封不可伪造

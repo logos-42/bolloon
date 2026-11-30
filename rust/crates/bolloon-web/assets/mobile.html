@@ -714,11 +714,29 @@ async function loadContacts(){
     const cap=(node&&node.reachable)
       ? '● '+esc(node.via||'已连通')+(node.capabilities&&node.capabilities.length?' · '+esc(node.capabilities.join(',')):' · 无授权能力')
       : '○ 未连通'+(node&&node.via&&node.via.startsWith('unreachable')?' · 先交换连接码':'');
-    return '<button class="item" data-contact="'+esc(c.did||'')+'"><span class="av">'+esc((n[0]||'?').toUpperCase())+'</span><span class="grow"><span class="t truncate">'+esc(n)+'</span><span class="d truncate">'+esc(c.did||'')+'</span><span class="d truncate" style="color:var(--accent,#8fbc71)">'+cap+'</span></span><span class="badge">'+(c.source==='friend'?'好友':'联系人')+'</span></button>';
+    return '<button class="item" data-contact="'+esc(c.did||'')+'"><span class="av">'+esc((n[0]||'?').toUpperCase())+'</span><span class="grow"><span class="t truncate">'+esc(n)+'</span><span class="d did-full" title="点击复制 DID" data-copy-did="'+esc(c.did||'')+'" style="word-break:break-all;cursor:copy">'+esc(c.did||'')+'</span><span class="d truncate" style="color:var(--accent,#8fbc71)">'+cap+'</span></span><span class="badge">'+(c.source==='friend'?'好友':'联系人')+'</span></button>';
   }).join(''):'<div class="empty"><b>还没有联系人</b>点右上角 + 添加</div>';
   const req=d.requests_in||[];
   $('#requestList').innerHTML=req.length?req.map(r=>'<div class="item"><span class="av">!</span><span class="grow"><span class="t">'+esc(r.name||r.did||'请求')+'</span><span class="d">等待你确认</span></span></div>').join(''):'<div class="empty">没有待处理请求</div>';
 }
+/* DID 完整显示 + 点击复制 (通讯录/设置页通用) */
+function copyDidText(text){
+  if(!text)return;
+  const done=()=>toast('DID 已复制');
+  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(done).catch(()=>fallbackCopy(text,done));}
+  else fallbackCopy(text,done);
+}
+function fallbackCopy(text,done){
+  const ta=document.createElement('textarea');ta.value=text;ta.style.position='fixed';ta.style.opacity='0';
+  document.body.appendChild(ta);ta.select();
+  try{document.execCommand('copy');done();}catch(_){toast('复制失败，请长按手动复制');}
+  ta.remove();
+}
+document.addEventListener('click',e=>{
+  const el=e.target.closest('[data-copy-did]');if(!el)return;
+  e.preventDefault();e.stopPropagation();copyDidText(el.dataset.copyDid||el.textContent.trim());
+});
+
 async function addContact(){
   const did=prompt('对方 DID（did:pi:...）');if(!did)return;
   const name=prompt('备注名（可留空）')||'';
@@ -1374,12 +1392,15 @@ SUBLD.devices=async()=>{
   const box=$('#subBody');if(!box)return;
   const chk=await api.get('/api/identity/check').catch(()=>({did:'',unique:true}));
   box.insertAdjacentHTML('afterbegin',
-    '<div class="card col"><div class="kv"><span class="k">唯一 DID</span><span class="v">'+esc(chk.did)+'</span></div>'+
+    '<div class="card col"><div class="kv"><span class="k">唯一 DID</span>'+
+      '<span class="v did-full" data-copy-did="'+esc(chk.did||'')+'" title="点击复制" style="word-break:break-all;cursor:copy">'+esc(chk.did||'（未读到）')+'</span></div>'+
+    '<button class="btn" id="idCopy">复制我的 DID</button>'+
     '<div class="small muted">'+(chk.unique?'本机 DID 与配对目标一致':'⚠ DID 不一致，请重新导入配对码')+'</div>'+
     '<div class="field"><label>配对口令（≥8 位）</label><input id="idPass" type="password"></div>'+
     '<div class="btns"><button class="btn" id="idIssue">生成配对码</button><button class="btn primary" id="idImport">导入配对码</button></div>'+
     '<textarea id="idCode" rows="2" placeholder="bolloon://pair?p=..."></textarea>'+
     '<div class="small muted">手机与电脑必须同一个 DID；导入后重启生效。</div></div>');
+  $('#idCopy').onclick=()=>copyDidText(chk.did||'');
   $('#idIssue').onclick=()=>api.post('/api/identity/pair-code',{passphrase:$('#idPass').value}).then(d=>{
     if(!d.ok){toast(d.error||'生成失败');return;}
     $('#idCode').value=d.code;toast('配对码已生成');
