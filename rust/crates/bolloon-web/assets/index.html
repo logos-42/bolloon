@@ -4043,9 +4043,24 @@ function setDesktopModule(mod) {
     b.classList.toggle('on', b.dataset.module === mod);
   });
 }
+function deskStoredNum(key, def, min, max){
+  try{
+    const n=parseInt(localStorage.getItem(key)||'',10);
+    if(!Number.isFinite(n))return def;
+    return Math.min(Math.max(n,min),max);
+  }catch(_){return def;}
+}
+function deskStore(key,value){
+  try{localStorage.setItem(key,String(value));}catch(_){}
+}
 function initDesktopThreeCol() {
   if (document.body.classList.contains('desktop3col')) return; // 幂等
   document.body.classList.add('desktop3col');
+  const sideW=deskStoredNum('bolloon.desktop.side2Width',284,220,520);
+  const composerH=deskStoredNum('bolloon.desktop.composerHeight',46,46,320);
+  document.documentElement.style.setProperty('--side2w',sideW+'px');
+  document.documentElement.style.setProperty('--composerh',composerH+'px');
+  if(localStorage.getItem('bolloon.desktop.side2Hidden')==='1')collapseSidebar();
   // 世界意图面板 (.world-side) 整体搬进第二栏插槽 — DOM 移动不改 id, 原有 loadWorld/addWorldIntent 等 JS 照常工作
   const slot = $('worldSideSlot'), ws = document.querySelector('.world-side');
   if (slot && ws) slot.appendChild(ws);
