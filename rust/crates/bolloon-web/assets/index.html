@@ -607,7 +607,7 @@
   html.win-shell .toast{white-space:pre-wrap;max-width:min(560px,88vw);max-height:40vh;overflow:auto}
   body.desktop3col #app.room-open #topBar{grid-column:2 / span 3}
   body.desktop3col aside{grid-column:2;grid-row:2;position:relative;min-width:0;overflow:hidden}
-  .side2-grip{position:absolute;right:-3px;top:0;bottom:0;width:6px;cursor:col-resize;z-index:8}
+  .side2-grip{position:absolute;right:0;top:0;bottom:0;width:8px;cursor:col-resize;z-index:8}
   .side2-grip:hover{background:linear-gradient(90deg,transparent,rgba(142,197,255,.35))}
   body.desktop3col main{grid-column:3;grid-row:2}
   body.desktop3col .room-panel{grid-column:4;grid-row:2}
@@ -620,6 +620,7 @@
   body.desktop3col #app{grid-template-columns:56px var(--side2w) minmax(0,1fr);grid-template-rows:34px minmax(0,1fr)}
   /* 桌面 APP 收缩: 整个第二栏完全消失 (只留第一栏 + 主区), 不预留第二栏宽度 */
   body.desktop3col #app.collapsed{grid-template-columns:56px 0 minmax(0,1fr)}
+  body.desktop3col #app.collapsed aside{display:none}
   body.desktop3col #app.room-open{grid-template-columns:56px var(--side2w) minmax(0,1fr) var(--roomw,360px)}
   body.desktop3col #app.collapsed.room-open{grid-template-columns:56px 0 minmax(0,1fr) var(--roomw,360px)}
   /* 桌面端: 第二栏顶部的 Bolloon logo + 折叠按钮是网页端的设置, APP 第一栏已是完整侧边栏 ⇒ 移除 */
