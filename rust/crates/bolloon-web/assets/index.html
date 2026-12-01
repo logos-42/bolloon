@@ -3054,12 +3054,14 @@ function collapseSidebar(){
   $('app').classList.add('collapsed');
   // 折叠态让标签栏变纵向图标轨 (世界/群组/通讯录/智能体 四个桌面同款 SVG)
   document.body.classList.add('side-collapsed');
+  deskStore('bolloon.desktop.side2Hidden','1');
   syncCollapseHint();
 }
 function expandSidebar(){
   if(!$('app').classList.contains('collapsed'))return;
   $('app').classList.remove('collapsed');
   document.body.classList.remove('side-collapsed');
+  deskStore('bolloon.desktop.side2Hidden','0');
   syncCollapseHint();
 }
 $('collapseBtn').onclick=collapseSidebar;
@@ -4090,10 +4092,8 @@ function initDesktopThreeCol() {
   syncRailAva();
   // APP 第一栏即完整侧边栏: 点 Bolloon 图标 = 折叠/展开第二栏 (收缩后第二栏完全消失, 只留第一栏)
   const toggleAside = () => {
-    const app=$('app');
-    if(app.classList.contains('collapsed'))app.classList.remove('collapsed');
-    else app.classList.add('collapsed');
-    syncCollapseHint();
+    if($('app').classList.contains('collapsed'))expandSidebar();
+    else collapseSidebar();
   };
   $('railLogo').onclick = toggleAside;
   syncCollapseHint();
