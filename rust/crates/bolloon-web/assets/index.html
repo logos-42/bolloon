@@ -52,6 +52,7 @@
   /* 2026-11-05: Windows 壳的窗口本身已不透明, 页面底色也必须是实色,
      否则 WebView2 会露出默认白底, 与深色主题不一致。Mac 继续用上面两行。 */
   html.tauri.win-shell body{background:var(--bg)}
+  :root{--side2w:284px;--composerh:46px}
   #app{display:grid;grid-template-columns:284px 1fr;height:100vh;overflow:hidden;transition:grid-template-columns .18s ease}
   #app.collapsed{grid-template-columns:66px 1fr}
   #app.room-open{grid-template-columns:284px minmax(0,1fr) var(--roomw,360px)}
@@ -381,8 +382,12 @@
   .queue-item .q-retract{flex:none;background:transparent;border:1px solid var(--line);border-radius:7px;padding:2px 9px;font-size:11px;color:var(--muted,#909088);cursor:pointer}
   .queue-item .q-retract:hover{color:#ef4444;border-color:#ef4444}
   .queue-more{flex:none;background:transparent;border:none;color:var(--muted,#909088);font-size:11px;cursor:pointer;text-decoration:underline;padding:0 2px}
-  .composer{border-top:1px solid var(--line);padding:12px 16px 6px;display:flex;gap:8px;align-items:flex-end}
-  .composer textarea{flex:1;resize:none;height:46px;max-height:140px;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:12px}
+  .composer{position:relative;box-sizing:border-box;border-top:1px solid var(--line);padding:12px 16px 6px;display:flex;gap:8px;align-items:flex-end}
+  body.desktop3col .composer{height:var(--composerh)}
+  body.desktop3col .composer textarea{height:100%;max-height:none}
+  .composer textarea{flex:1;resize:none;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:12px}
+  .composer-grip{position:absolute;left:0;right:0;top:-3px;height:6px;cursor:row-resize;z-index:9}
+  .composer-grip:hover{background:linear-gradient(180deg,rgba(142,197,255,.35),transparent)}
   .composer .edit-btn{display:grid;place-items:center;width:36px;height:38px;padding:0;border-radius:11px;flex:none}
   .composer .edit-btn svg{width:17px;height:17px}
   .composer #send{min-width:58px;display:grid;place-items:center;background:linear-gradient(135deg,var(--accent),#9fb52f);border-color:var(--accent);color:#1a1300;font-weight:600;box-shadow:0 1px 0 rgba(0,0,0,.06)}
@@ -601,7 +606,9 @@
   /* Windows 壳里 alert 改走页内 toast (见文件头脚本), 长文本要能折行、不撑破屏 */
   html.win-shell .toast{white-space:pre-wrap;max-width:min(560px,88vw);max-height:40vh;overflow:auto}
   body.desktop3col #app.room-open #topBar{grid-column:2 / span 3}
-  body.desktop3col aside{grid-column:2;grid-row:2}
+  body.desktop3col aside{grid-column:2;grid-row:2;position:relative;min-width:0;overflow:hidden}
+  .side2-grip{position:absolute;right:-3px;top:0;bottom:0;width:6px;cursor:col-resize;z-index:8}
+  .side2-grip:hover{background:linear-gradient(90deg,transparent,rgba(142,197,255,.35))}
   body.desktop3col main{grid-column:3;grid-row:2}
   body.desktop3col .room-panel{grid-column:4;grid-row:2}
   /* 拖拽区只走 Tauri 的 data-tauri-drag-region="deep" (nav/#topBar 上), 不叠加 -webkit-app-region:
@@ -610,13 +617,15 @@
   body.desktop3col .rail-group{display:flex;flex-direction:column;align-items:center;gap:12px}
   body.desktop3col .rail-btn svg{width:21px;height:21px;display:block}
   /* 三列 + 两行: 行1 = 顶栏(34px) | 行2 = 内容; 列 = 第一栏(56) | 第二栏(284) | 主区 */
-  body.desktop3col #app{grid-template-columns:56px 284px minmax(0,1fr);grid-template-rows:34px minmax(0,1fr)}
+  body.desktop3col #app{grid-template-columns:56px var(--side2w) minmax(0,1fr);grid-template-rows:34px minmax(0,1fr)}
   /* 桌面 APP 收缩: 整个第二栏完全消失 (只留第一栏 + 主区), 不预留第二栏宽度 */
   body.desktop3col #app.collapsed{grid-template-columns:56px 0 minmax(0,1fr)}
-  body.desktop3col #app.room-open{grid-template-columns:56px 284px minmax(0,1fr) var(--roomw,360px)}
+  body.desktop3col #app.room-open{grid-template-columns:56px var(--side2w) minmax(0,1fr) var(--roomw,360px)}
   body.desktop3col #app.collapsed.room-open{grid-template-columns:56px 0 minmax(0,1fr) var(--roomw,360px)}
   /* 桌面端: 第二栏顶部的 Bolloon logo + 折叠按钮是网页端的设置, APP 第一栏已是完整侧边栏 ⇒ 移除 */
-  body.desktop3col .brand{display:none}
+  body.desktop3col aside > .brand{display:flex;height:54px;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--line)}
+  body.desktop3col aside > .brand > span:not(.brand-icon){display:none}
+  body.desktop3col #collapseBtn{display:grid;place-items:center;width:30px;height:30px;margin-left:auto}
   body.desktop3col .rail-gap{flex:1}
   /* 第一栏顶部的品牌 logo = 折叠开关 (外壳只有一个 logo, 不再另设外壳栏) */
   body.desktop3col .rail-logo{display:block;width:30px;height:30px;border-radius:9px;overflow:hidden;flex:none;cursor:pointer;box-shadow:0 0 0 1px var(--line)}
