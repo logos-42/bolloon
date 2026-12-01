@@ -1734,6 +1734,31 @@ $('roomInput').addEventListener('keydown',e=>{
   });
 })();
 
+// 第二栏拖拽调宽（记忆到 localStorage）
+(function(){
+  const grip=$('side2Grip');if(!grip)return;
+  let sx=0,sw=0,on=false;
+  grip.addEventListener('pointerdown',e=>{
+    on=true;sx=e.clientX;
+    sw=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--side2w'))||284;
+    try{grip.setPointerCapture(e.pointerId);}catch(_){}
+    e.preventDefault();
+  });
+  grip.addEventListener('pointermove',e=>{
+    if(!on)return;
+    const upper=Math.max(220,Math.min(520,window.innerWidth-500));
+    const w=Math.min(Math.max(sw+(e.clientX-sx),220),upper);
+    document.documentElement.style.setProperty('--side2w',w+'px');
+  });
+  const end=()=>{
+    if(!on)return;on=false;
+    const w=parseInt(getComputedStyle(document.documentElement).getPropertyValue('--side2w'))||284;
+    deskStore('bolloon.desktop.side2Width',w);
+  };
+  grip.addEventListener('pointerup',end);
+  grip.addEventListener('pointercancel',end);
+})();
+
 function renderSettingsUpdate(){
   if(nativeUpdateUsable()){ renderTauriUpdate(); return; }
   const el=$('settingsUpdateStatus');
