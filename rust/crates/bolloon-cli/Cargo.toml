@@ -31,6 +31,7 @@ bolloon-p2p = { path = "../bolloon-p2p" }
 chrono.workspace = true
 ureq = { version = "2", features = ["json"] }
 hex.workspace = true
+sha2 = "0.10"
 libc.workspace = true
 bolloon-tui = { path = "../bolloon-tui" }
 base64 = { workspace = true }

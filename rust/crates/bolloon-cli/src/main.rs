@@ -1,7 +1,7 @@
 //! Bolloon CLI — 命令入口（rust 原生版, 版本取 Cargo 包版本）
 //!
 //! 命令面（与 TS 版对齐的核心部分）:
-//!   bolloon                        → 启动 web (默认 54188)
+//!   bolloon                        → 交互式 TUI (默认; 非 TTY 管道/脚本自动回落 web)
 //!   bolloon web [--port N]         → 启动 web
 //!   bolloon status                 → 状态
 //!   bolloon memory remember|recall → 记忆 (落盘 ~/.bolloon/rust/memory.json)
@@ -87,7 +87,7 @@ enum Commands {
         #[arg(long)]
         api_key_stdin: bool,
     },
-    /// 自动更新 (有新版本才会提示)
+    /// 自动更新 (检查/安装 GitHub 最新 release)
     Update {
         #[command(subcommand)]
         action: UpdateAction,
@@ -365,9 +365,9 @@ enum PayAction {
 
 #[derive(clap::Subcommand)]
 enum UpdateAction {
-    /// 检查更新
+    /// 检查更新 (对比 GitHub 最新 release)
     Check,
-    /// 一键内部安装并重启 (无弹窗)
+    /// 下载 GitHub 最新 release 并替换本机二进制 (SHA256 校验, 装完可重启)
     Install,
 }
 
@@ -453,7 +453,15 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        None => run_web(54188).await, // 无子命令 → 启动 web（对齐 TS: bolloon 默认起本地服务）
+        // 2026-12-09 口径: 裸 `bolloon` = 交互式 TUI (chat); 非交互管道/脚本回落 web,
+        // 避免全屏 TUI 卡死自动化调用。
+        None => {
+            if std::io::stdin().is_terminal() {
+                run_chat("default", None).await
+            } else {
+                run_web(54188).await
+            }
+        }
         Some(Commands::Web { port }) => run_web(port).await,
         Some(Commands::Status) => run_status(),
         Some(Commands::Memory { action }) => run_memory(action).await,
@@ -506,11 +514,9 @@ async fn main() -> anyhow::Result<()> {
 async fn run_pty(action: PtyAction) -> anyhow::Result<()> {
     let home = bolloon_agent::home::BolloonHome::resolve();
     match action {
-        PtyAction::Daemon { id, shell } => {
-            pty_daemon::serve(&home, id, shell.as_deref())
-                .await
-                .map_err(|e| anyhow::anyhow!("PTY daemon 失败: {e}"))
-        }
+        PtyAction::Daemon { id, shell } => pty_daemon::serve(&home, id, shell.as_deref())
+            .await
+            .map_err(|e| anyhow::anyhow!("PTY daemon 失败: {e}")),
         PtyAction::List => {
             let sessions = pty_daemon::list_sessions(home.root());
             if sessions.is_empty() {
@@ -2597,7 +2603,10 @@ async fn run_chat(channel: &str, resume: Option<&str>) -> anyhow::Result<()> {
                         emit(
                             &mut chrome,
                             full,
-                            &["… 自动循环连续失败 3 次，先停下 (/busy interrupt 可整体暂停)".to_string()],
+                            &[
+                                "… 自动循环连续失败 3 次，先停下 (/busy interrupt 可整体暂停)"
+                                    .to_string(),
+                            ],
                         );
                         break;
                     }
@@ -2833,7 +2842,9 @@ impl<'a> bolloon_agent::kernel_loop::LoopStrategy for CliStrategy<'a> {
                     let thought_chars = ui.thought.chars;
                     let thought_lines = ui.thought.lines();
                     if thought_chars > 0 {
-                        ui.chrome.fold_thought.update_count(thought_chars, thought_lines);
+                        ui.chrome
+                            .fold_thought
+                            .update_count(thought_chars, thought_lines);
                     }
                     if ui.stream_block && chars > 0 {
                         let secs = started.elapsed().as_millis() as f64 / 1000.0;
@@ -4184,39 +4195,131 @@ fn version_newer(a: &str, b: &str) -> bool {
     false
 }
 
-/// npm 正式版版本号（master 只作参照，不作为下载源）
-fn npm_latest_version() -> Result<String, String> {
-    let out = std::process::Command::new("npm")
-        .args(["view", "@bolloon/bolloon-agent", "version"])
-        .output()
-        .map_err(|e| format!("npm 不可用: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "npm view 失败: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+/// GitHub release 仓库 — 自动更新唯一事实源 (npm 只作参照, 不再作为下载源)
+const UPDATE_REPO: &str = "logos-42/bolloon";
+
+/// GitHub 最新 release 版本号 (tag_name, 如 "v0.7.13" → "0.7.13")
+fn github_latest_version() -> Result<String, String> {
+    let url = format!("https://api.github.com/repos/{UPDATE_REPO}/releases/latest");
+    let j: serde_json::Value = ureq::get(&url)
+        .set("User-Agent", "bolloon-cli")
+        .set("Accept", "application/vnd.github+json")
+        .timeout(std::time::Duration::from_secs(15))
+        .call()
+        .map_err(|e| format!("GitHub API 请求失败: {e}"))?
+        .into_json()
+        .map_err(|e| format!("GitHub API 响应解析失败: {e}"))?;
+    let tag = j["tag_name"].as_str().ok_or("GitHub API 响应缺 tag_name")?;
+    Ok(tag.trim_start_matches('v').to_string())
 }
 
-/// CLI 环境：npm 正式版安装（registry integrity 校验，非 minisign）
-fn install_via_npm() -> Result<String, String> {
-    let out = std::process::Command::new("npm")
-        .args(["install", "-g", "@bolloon/bolloon-agent@latest"])
-        .output()
-        .map_err(|e| format!("npm 不可用: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "npm install 失败: {}",
-            String::from_utf8_lossy(&out.stderr)
-                .lines()
-                .last()
-                .unwrap_or("未知错误")
-                .trim()
-                .to_string()
-        ));
+/// 当前平台对应的 release 资产名（与 .github/workflows/rust-release.yml 的 matrix 对齐）
+fn release_asset_name() -> Result<&'static str, String> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => Ok("bolloon-macos-arm64"),
+        ("linux", "x86_64") => Ok("bolloon-linux-x86_64"),
+        ("windows", "x86_64") => Ok("bolloon-windows-x86_64.exe"),
+        (os, arch) => Err(format!(
+            "暂无 {os}-{arch} 的 release 资产 (可自行编译: cargo build --release -p bolloon-cli)"
+        )),
     }
-    npm_latest_version()
+}
+
+/// SHA256SUMS.txt 里本平台资产那行: "<hex>  [dist/...]<asset>"
+fn expected_sha256(sums: &str, asset: &str) -> Option<String> {
+    sums.lines().find_map(|l| {
+        let mut parts = l.split_whitespace();
+        let hash = parts.next()?;
+        let name = parts.next()?;
+        let name = name.rsplit('/').next().unwrap_or(name);
+        (name == asset).then(|| hash.to_lowercase())
+    })
+}
+
+/// 下载到本地文件
+fn download_to(url: &str, dest: &std::path::Path) -> Result<(), String> {
+    let mut reader = ureq::get(url)
+        .set("User-Agent", "bolloon-cli")
+        .timeout(std::time::Duration::from_secs(300))
+        .call()
+        .map_err(|e| format!("下载失败 ({url}): {e}"))?
+        .into_reader();
+    let mut f = std::fs::File::create(dest).map_err(|e| format!("写 {dest:?} 失败: {e}"))?;
+    std::io::copy(&mut reader, &mut f).map_err(|e| format!("下载内容写入失败: {e}"))?;
+    Ok(())
+}
+
+/// SHA256 校验
+fn verify_sha256(path: &std::path::Path, want: &str) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(path).map_err(|e| format!("读 {path:?} 失败: {e}"))?;
+    let got = hex::encode(Sha256::digest(&bytes));
+    if got != want {
+        return Err(format!("SHA256 不匹配 (got {got}, want {want}) — 不安装"));
+    }
+    Ok(())
+}
+
+/// CLI 环境：下载 GitHub 最新 release 资产 (SHA256 校验) 并原子替换本机二进制
+fn install_via_github() -> Result<String, String> {
+    let asset = release_asset_name()?;
+    let url = format!("https://api.github.com/repos/{UPDATE_REPO}/releases/latest");
+    let j: serde_json::Value = ureq::get(&url)
+        .set("User-Agent", "bolloon-cli")
+        .set("Accept", "application/vnd.github+json")
+        .timeout(std::time::Duration::from_secs(15))
+        .call()
+        .map_err(|e| format!("GitHub API 请求失败: {e}"))?
+        .into_json()
+        .map_err(|e| format!("GitHub API 响应解析失败: {e}"))?;
+    let tag = j["tag_name"]
+        .as_str()
+        .ok_or("GitHub API 响应缺 tag_name")?
+        .trim_start_matches('v')
+        .to_string();
+    let assets = j["assets"].as_array().ok_or("GitHub API 响应缺 assets")?;
+    let pick = |name: &str| -> Result<String, String> {
+        assets
+            .iter()
+            .find(|x| x["name"].as_str() == Some(name))
+            .and_then(|x| x["browser_download_url"].as_str())
+            .map(String::from)
+            .ok_or(format!("release {tag} 没有 {name} 资产"))
+    };
+    let bin_url = pick(asset)?;
+    let sums_url = pick("SHA256SUMS.txt")?;
+
+    // 先下到 exe 同目录的临时文件 (同分区 ⇒ rename 原子)
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let tmp = exe.with_extension("update-download");
+    let sums_tmp = exe.with_extension("update-sums");
+    download_to(&bin_url, &tmp)?;
+    download_to(&sums_url, &sums_tmp)?;
+    let sums = std::fs::read_to_string(&sums_tmp).unwrap_or_default();
+    let _ = std::fs::remove_file(&sums_tmp);
+
+    // 校验不过就删临时文件直接报错, 绝不落盘替换 (fail-closed)
+    let want = expected_sha256(&sums, asset).ok_or("SHA256SUMS.txt 里没有本平台条目 — 不安装")?;
+    if let Err(e) = verify_sha256(&tmp, &want) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+
+    // 原子替换: 旧二进制 → .bak, 新二进制 → exe; 替换失败回滚
+    let bak = exe.with_extension("bak");
+    let _ = std::fs::remove_file(&bak);
+    std::fs::rename(&exe, &bak).map_err(|e| format!("备份旧二进制失败: {e}"))?;
+    if let Err(e) = std::fs::rename(&tmp, &exe) {
+        let _ = std::fs::rename(&bak, &exe);
+        return Err(format!("替换二进制失败: {e}"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755));
+    }
+    let _ = std::fs::remove_file(&bak);
+    Ok(tag)
 }
 
 /// Tauri 环境：复用已验签链（latest.json + .sig minisign）
@@ -4230,7 +4333,7 @@ fn install_via_signed() -> Result<String, String> {
 fn perform_install() -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     match detect_update_env(&exe) {
-        UpdateEnv::Cli => install_via_npm(),
+        UpdateEnv::Cli => install_via_github(),
         UpdateEnv::TauriApp => install_via_signed(),
     }
 }
@@ -4249,7 +4352,9 @@ async fn run_update_interactive(chrome: &mut bolloon_tui::Chrome, full: bool) {
     let state = loop {
         let elapsed = started.elapsed().as_millis();
         let box_lines = render(
-            &UpdateState::Working { msg: "正在安装… 请稍候".into() },
+            &UpdateState::Working {
+                msg: "正在安装… 请稍候".into(),
+            },
             elapsed,
             cols,
         );
@@ -4267,7 +4372,9 @@ async fn run_update_interactive(chrome: &mut bolloon_tui::Chrome, full: bool) {
     };
 
     let final_state = match &state {
-        Ok(version) => UpdateState::Done { version: version.clone() },
+        Ok(version) => UpdateState::Done {
+            version: version.clone(),
+        },
         Err(e) => UpdateState::Failed { error: e.clone() },
     };
     // 失败：显示框格后等任意键退出
@@ -4307,7 +4414,9 @@ async fn run_update_interactive(chrome: &mut bolloon_tui::Chrome, full: bool) {
         Err(e) => {
             if full {
                 bolloon_tui::update_box::redraw_at_top(&render(
-                    &UpdateState::Failed { error: format!("重启失败: {e}") },
+                    &UpdateState::Failed {
+                        error: format!("重启失败: {e}"),
+                    },
                     0,
                     cols,
                 ));
@@ -4330,7 +4439,9 @@ async fn run_update_interactive(chrome: &mut bolloon_tui::Chrome, full: bool) {
         Err(e) => {
             if full {
                 bolloon_tui::update_box::redraw_at_top(&render(
-                    &UpdateState::Failed { error: format!("重启失败: {e}") },
+                    &UpdateState::Failed {
+                        error: format!("重启失败: {e}"),
+                    },
                     0,
                     cols,
                 ));
@@ -4343,11 +4454,11 @@ fn run_update(action: UpdateAction) -> anyhow::Result<()> {
     match action {
         UpdateAction::Check => {
             let local = env!("CARGO_PKG_VERSION").to_string();
-            let latest = npm_latest_version().unwrap_or_else(|_| "unknown".into());
+            let latest = github_latest_version().unwrap_or_else(|_| "unknown".into());
             println!("当前版本: {local}");
-            println!("npm 正式版: {latest}");
+            println!("GitHub 最新版: {latest}");
             if version_newer(&latest, &local) {
-                println!("⬆ 有新版本 {latest} 可用 — 运行 `/update install`");
+                println!("⬆ 有新版本 {latest} 可用 — 运行 `bolloon update install`");
             } else {
                 println!("已是最新正式版");
             }
@@ -4357,7 +4468,7 @@ fn run_update(action: UpdateAction) -> anyhow::Result<()> {
             let exe = std::env::current_exe()?;
             let env = detect_update_env(&exe);
             let result = match env {
-                UpdateEnv::Cli => install_via_npm(),
+                UpdateEnv::Cli => install_via_github(),
                 UpdateEnv::TauriApp => install_via_signed(),
             };
             match result {
@@ -4393,6 +4504,36 @@ mod update_tests {
         assert!(!version_newer("0.7.12", "0.7.12"));
         assert!(!version_newer("0.7.12", "0.7.13"));
         assert!(version_newer("1.0.0", "0.99.99"));
+    }
+
+    #[test]
+    fn asset_name_matches_release_matrix() {
+        // 与 .github/workflows/rust-release.yml 的 matrix 命名对齐;
+        // matrix 没覆盖的平台 (如 macos-x86_64) 如实报错, 不假装可用
+        match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("macos", "aarch64") => {
+                assert_eq!(release_asset_name().unwrap(), "bolloon-macos-arm64")
+            }
+            ("linux", "x86_64") => {
+                assert_eq!(release_asset_name().unwrap(), "bolloon-linux-x86_64")
+            }
+            ("windows", "x86_64") => {
+                assert_eq!(release_asset_name().unwrap(), "bolloon-windows-x86_64.exe")
+            }
+            _ => assert!(release_asset_name().is_err()),
+        }
+    }
+
+    #[test]
+    fn sha256_sums_parsing() {
+        // publish job 的 sha256sum 输出带 dist/ 目录前缀
+        let sums = "abc123  dist/bolloon-macos-arm64\ndef456  dist/bolloon-linux-x86_64\n";
+        assert_eq!(
+            expected_sha256(sums, "bolloon-macos-arm64"),
+            Some("abc123".into())
+        );
+        assert_eq!(expected_sha256(sums, "bolloon-windows-x86_64.exe"), None);
+        assert_eq!(expected_sha256("", "bolloon-macos-arm64"), None);
     }
 }
 
