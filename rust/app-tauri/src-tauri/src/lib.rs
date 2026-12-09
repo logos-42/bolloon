@@ -228,9 +228,26 @@ fn install_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     let theme_sys = MenuItemBuilder::with_id("theme-system", "主题：跟随系统").build(app)?;
     let theme_dark = MenuItemBuilder::with_id("theme-dark", "主题：深色").build(app)?;
     let theme_light = MenuItemBuilder::with_id("theme-light", "主题：浅色").build(app)?;
+    let theme_github = MenuItemBuilder::with_id("theme-github", "主题：GitHub").build(app)?;
+    let theme_catppuccin = MenuItemBuilder::with_id("theme-catppuccin", "主题：Catppuccin").build(app)?;
+    let theme_nord = MenuItemBuilder::with_id("theme-nord", "主题：Nord").build(app)?;
+    let theme_gruvbox = MenuItemBuilder::with_id("theme-gruvbox", "主题：Gruvbox").build(app)?;
+    let theme_dracula = MenuItemBuilder::with_id("theme-dracula", "主题：Dracula").build(app)?;
+    let theme_everforest = MenuItemBuilder::with_id("theme-everforest", "主题：Everforest（绿色）").build(app)?;
+    let theme_rose_pine = MenuItemBuilder::with_id("theme-rose-pine", "主题：Rose Pine").build(app)?;
+    let theme_solarized = MenuItemBuilder::with_id("theme-solarized", "主题：Solarized").build(app)?;
+    let theme_tokyo_night = MenuItemBuilder::with_id("theme-tokyo-night", "主题：Tokyo Night").build(app)?;
+    let theme_kanagawa = MenuItemBuilder::with_id("theme-kanagawa", "主题：Kanagawa").build(app)?;
+    let theme_one_dark = MenuItemBuilder::with_id("theme-one-dark", "主题：One Dark").build(app)?;
+    let theme_ayu_mirage = MenuItemBuilder::with_id("theme-ayu-mirage", "主题：Ayu Mirage").build(app)?;
     let quit = MenuItemBuilder::with_id("tray-quit", "退出 Bolloon").build(app)?;
     let theme_menu = tauri::menu::SubmenuBuilder::new(app, "主题外观")
-        .items(&[&theme_sys, &theme_dark, &theme_light])
+        .items(&[
+            &theme_sys, &theme_dark, &theme_light, &theme_github, &theme_catppuccin,
+            &theme_nord, &theme_gruvbox, &theme_dracula, &theme_everforest,
+            &theme_rose_pine, &theme_solarized, &theme_tokyo_night,
+            &theme_kanagawa, &theme_one_dark, &theme_ayu_mirage,
+        ])
         .build()?;
     let menu = MenuBuilder::new(app)
         .items(&[&show, &theme_menu, &quit])
@@ -247,13 +264,13 @@ fn install_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray-show" => reveal_main_window(app),
             "tray-quit" => app.exit(0),
-            "theme-system" | "theme-dark" | "theme-light" => {
-                let mode = event
-                    .id()
-                    .as_ref()
-                    .trim_start_matches("theme-")
-                    .to_string();
-                apply_theme(app, &mode);
+            id if id.starts_with("theme-") => {
+                let mode = if id == "theme-system" {
+                    "auto"
+                } else {
+                    id.trim_start_matches("theme-")
+                };
+                apply_theme(app, mode);
             }
             _ => {}
         })
@@ -273,14 +290,13 @@ fn install_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
 }
 
 
-/// 从菜单改主题: 直接写进页面 (localStorage + data-theme), 不整页重载。
+/// 从菜单改主题: 调用 Web 层同一个 applyTheme, 保证按钮/图标/持久化同步。
 #[cfg(desktop)]
 fn apply_theme(app: &tauri::AppHandle, mode: &str) {
     let Some(w) = app.get_webview_window("main") else { return };
-    let m = if mode == "system" { "" } else { mode };
     let js = format!(
-        r#"(function(){{try{{localStorage.setItem('bolloon_theme',{m:?});var r=document.documentElement;{m:?}?r.setAttribute('data-theme',{m:?}):r.removeAttribute('data-theme');}}catch(e){{}}}})()"#,
-        m = m
+        r#"(function(){{try{{var t={mode:?};if(window.applyTheme)window.applyTheme(t);else{{localStorage.setItem('bolloon_theme',t);var r=document.documentElement;if(t==='auto')r.removeAttribute('data-theme');else r.setAttribute('data-theme',t);}}}}catch(e){{}}}})()"#,
+        mode = mode
     );
     let _ = w.eval(&js);
 }

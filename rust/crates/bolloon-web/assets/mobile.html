@@ -15,8 +15,23 @@
   --safe-b:env(safe-area-inset-bottom,0px);
   --kb:0px;
 }
-html[data-theme="light"]{--bg:#f4f4ee;--card:#fff;--card2:#efefe6;--line:#dcdcd2;--text:#1c1c18;--muted:#6f6f68;--accent:#7f8c22;--accent-ink:#fff}
+html[data-theme="light"]{--bg:#f4f4ee;--card:#fff;--card2:#efefe6;--line:#dcdcd2;--text:#1c1c18;--muted:#6f6f68;--accent:#7f8c22;--accent-ink:#fff;--danger:#c0392b;--ok:#4f7f2f}
+html[data-theme="dark"]{--bg:#141412;--card:#1e1e1b;--card2:#262622;--line:#33332d;--text:#e8e8dc;--muted:#8b8b80;--accent:#c4d640;--accent-ink:#1a1a18;--danger:#e06a5a;--ok:#7fc86a}
+/* 开源配色主题：GitHub Primer / Catppuccin / Nord / Gruvbox / Dracula / Everforest */
+html[data-theme="github"]{--bg:#0d1117;--card:#151b23;--card2:#21262d;--line:#3d444d;--text:#f0f6fc;--muted:#9198a1;--accent:#4493f8;--accent-ink:#fff;--danger:#f85149;--ok:#3fb950}
+html[data-theme="catppuccin"]{--bg:#1e1e2e;--card:#313244;--card2:#45475a;--line:#585b70;--text:#cdd6f4;--muted:#a6adc8;--accent:#a6e3a1;--accent-ink:#1e1e2e;--danger:#f38ba8;--ok:#a6e3a1}
+html[data-theme="nord"]{--bg:#2e3440;--card:#3b4252;--card2:#434c5e;--line:#4c566a;--text:#eceff4;--muted:#d8dee9;--accent:#88c0d0;--accent-ink:#2e3440;--danger:#bf616a;--ok:#a3be8c}
+html[data-theme="gruvbox"]{--bg:#282828;--card:#3c3836;--card2:#504945;--line:#665c54;--text:#ebdbb2;--muted:#a89984;--accent:#b8bb26;--accent-ink:#282828;--danger:#fb4934;--ok:#8ec07c}
+html[data-theme="dracula"]{--bg:#282a36;--card:#343746;--card2:#44475a;--line:#6272a4;--text:#f8f8f2;--muted:#a6a1b8;--accent:#bd93f9;--accent-ink:#282a36;--danger:#ff5555;--ok:#50fa7b}
+html[data-theme="everforest"]{--bg:#272e33;--card:#2e383c;--card2:#374145;--line:#414b50;--text:#d3c6aa;--muted:#7a8478;--accent:#a7c080;--accent-ink:#272e33;--danger:#e67e80;--ok:#a7c080}
+html[data-theme="rose-pine"]{--bg:#191724;--card:#1f1d2e;--card2:#26233a;--line:#6e6a86;--text:#e0def4;--muted:#908caa;--accent:#c4a7e7;--accent-ink:#191724;--danger:#eb6f92;--ok:#9ccfd8}
+html[data-theme="solarized"]{--bg:#002b36;--card:#073642;--card2:#1a4a58;--line:#586e75;--text:#93a1a1;--muted:#839496;--accent:#2aa198;--accent-ink:#002b36;--danger:#d33682;--ok:#859900}
+html[data-theme="tokyo-night"]{--bg:#1a1b26;--card:#24283b;--card2:#292e42;--line:#414868;--text:#c0caf5;--muted:#a9b1d6;--accent:#7aa2f7;--accent-ink:#1a1b26;--danger:#f7768e;--ok:#9ece6a}
+html[data-theme="kanagawa"]{--bg:#1f1f28;--card:#2a2a37;--card2:#363646;--line:#54546d;--text:#dcd7ba;--muted:#727169;--accent:#98bb6c;--accent-ink:#1f1f28;--danger:#e46876;--ok:#7aa89f}
+html[data-theme="one-dark"]{--bg:#282c34;--card:#21252b;--card2:#2c313c;--line:#3f4451;--text:#abb2bf;--muted:#5c6370;--accent:#61afef;--accent-ink:#282c34;--danger:#e06c75;--ok:#98c379}
+html[data-theme="ayu-mirage"]{--bg:#1f2430;--card:#191e2a;--card2:#242936;--line:#5c6773;--text:#cbccc6;--muted:#5c6773;--accent:#ffcc66;--accent-ink:#1f2430;--danger:#f07178;--ok:#aad76c}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+button.on{outline:2px solid var(--accent);outline-offset:1px}
 html,body{height:100%;overflow:hidden;background:var(--bg)}
 body{margin:0;color:var(--text);font:15px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC",sans-serif}
 button,input,textarea,select{font:inherit;color:inherit}
@@ -369,17 +384,25 @@ let toastTimer=0;
 function toast(m,ms=2400){const el=$('#toast');if(!el)return;el.textContent=String(m||'');el.classList.add('on');clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.classList.remove('on'),ms);}
 function fail(e){toast(e&&e.message?e.message:'操作失败',3200);console.error(e);}
 
-/* 主题 */
+/* 主题：跟随系统 / 明暗 / 6 套开源配色 */
 const THEME_KEY='bolloon_theme';
-const themePref=()=>{try{return localStorage.getItem(THEME_KEY)||'auto';}catch(_){return 'auto';}};
+const THEMES=['auto','light','dark','github','catppuccin','nord','gruvbox','dracula','everforest','rose-pine','solarized','tokyo-night','kanagawa','one-dark','ayu-mirage'];
+const THEME_LABELS={auto:'跟随系统',light:'浅色',dark:'深色',github:'GitHub',catppuccin:'Catppuccin',nord:'Nord',gruvbox:'Gruvbox',dracula:'Dracula',everforest:'Everforest','rose-pine':'Rose Pine',solarized:'Solarized','tokyo-night':'Tokyo Night',kanagawa:'Kanagawa','one-dark':'One Dark','ayu-mirage':'Ayu Mirage'};
+const THEME_META={light:'#f4f4ee',dark:'#141412',github:'#0d1117',catppuccin:'#1e1e2e',nord:'#2e3440',gruvbox:'#282828',dracula:'#282a36',everforest:'#272e33','rose-pine':'#191724',solarized:'#002b36','tokyo-night':'#1a1b26',kanagawa:'#1f1f28','one-dark':'#282c34','ayu-mirage':'#1f2430'};
+const themePref=()=>{try{const v=localStorage.getItem(THEME_KEY)||'auto';return THEMES.includes(v)?v:'auto';}catch(_){return 'auto';}};
 function applyTheme(pref){
+  const p=THEMES.includes(pref)?pref:'auto';
   const sys=window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';
-  const mode=pref==='light'||pref==='dark'?pref:sys;
+  const mode=p==='auto'?sys:p;
   document.documentElement.dataset.theme=mode;
-  const el=$('#themeLabel');if(el)el.textContent=pref==='auto'?'跟随系统':(pref==='light'?'浅色':'深色');
-  try{localStorage.setItem(THEME_KEY,pref);}catch(_){}
+  const meta=document.querySelector('meta[name="theme-color"]');
+  if(meta)meta.setAttribute('content',THEME_META[mode]||'#141412');
+  const el=$('#themeLabel');if(el)el.textContent=THEME_LABELS[p]||p;
+  try{localStorage.setItem(THEME_KEY,p);}catch(_){}
+  document.querySelectorAll('[data-th]').forEach(x=>x.classList.toggle('on',x.dataset.th===p));
 }
-function cycleTheme(){const p=themePref();applyTheme(p==='auto'?'light':(p==='light'?'dark':'auto'));}
+function cycleTheme(){const p=themePref();applyTheme(THEMES[(THEMES.indexOf(p)+1)%THEMES.length]);}
+window.applyTheme=applyTheme;window.themePref=themePref;
 
 /* 状态 */
 const S={boot:null,agents:[],sessions:[],contacts:[],agentId:'',sessionId:'',tab:'home'};
@@ -895,7 +918,11 @@ SUBLD.grants=async()=>{
 
 SUBLD.settings=async()=>{
   $('#subBody').innerHTML='<div class="h">主题颜色</div><div class="card">'+
-    '<div class="btns"><button class="btn" data-th="auto">跟随系统</button><button class="btn" data-th="light">浅色</button><button class="btn" data-th="dark">深色</button></div></div>'+
+    '<div class="btns"><button class="btn" data-th="auto">跟随系统</button><button class="btn" data-th="light">浅色</button><button class="btn" data-th="dark">深色</button></div>'+
+    '<div class="btns" style="margin-top:8px"><button class="btn" data-th="github">GitHub</button><button class="btn" data-th="catppuccin">Catppuccin</button><button class="btn" data-th="nord">Nord</button></div>'+
+    '<div class="btns" style="margin-top:8px"><button class="btn" data-th="gruvbox">Gruvbox</button><button class="btn" data-th="dracula">Dracula</button><button class="btn" data-th="everforest">Everforest</button></div>'+
+    '<div class="btns" style="margin-top:8px"><button class="btn" data-th="rose-pine">Rose Pine</button><button class="btn" data-th="solarized">Solarized</button><button class="btn" data-th="tokyo-night">Tokyo Night</button></div>'+
+    '<div class="btns" style="margin-top:8px"><button class="btn" data-th="kanagawa">Kanagawa</button><button class="btn" data-th="one-dark">One Dark</button><button class="btn" data-th="ayu-mirage">Ayu Mirage</button></div></div>'+
     '<div class="h">功能</div><div class="list">'+
     '<button class="item" data-open="wallet"><span class="av">W</span><span class="grow"><span class="t">钱包与代币</span></span><span class="badge">›</span></button>'+
     '<button class="item" data-open="plugins"><span class="av">P</span><span class="grow"><span class="t">插件</span></span><span class="badge">›</span></button>'+
