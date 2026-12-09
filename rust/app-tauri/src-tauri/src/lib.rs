@@ -240,13 +240,14 @@ fn install_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     let theme_kanagawa = MenuItemBuilder::with_id("theme-kanagawa", "主题：Kanagawa").build(app)?;
     let theme_one_dark = MenuItemBuilder::with_id("theme-one-dark", "主题：One Dark").build(app)?;
     let theme_ayu_mirage = MenuItemBuilder::with_id("theme-ayu-mirage", "主题：Ayu Mirage").build(app)?;
+    let theme_matrix = MenuItemBuilder::with_id("theme-matrix", "主题：Matrix 绿色").build(app)?;
     let quit = MenuItemBuilder::with_id("tray-quit", "退出 Bolloon").build(app)?;
     let theme_menu = tauri::menu::SubmenuBuilder::new(app, "主题外观")
         .items(&[
             &theme_sys, &theme_dark, &theme_light, &theme_github, &theme_catppuccin,
             &theme_nord, &theme_gruvbox, &theme_dracula, &theme_everforest,
             &theme_rose_pine, &theme_solarized, &theme_tokyo_night,
-            &theme_kanagawa, &theme_one_dark, &theme_ayu_mirage,
+            &theme_kanagawa, &theme_one_dark, &theme_ayu_mirage, &theme_matrix,
         ])
         .build()?;
     let menu = MenuBuilder::new(app)

@@ -128,6 +128,16 @@
     --user-bg:linear-gradient(135deg,#ffcc66 0%,#ffb454 100%); --user-text:#1f2430; --active:#242936;
     --glass:rgba(31,36,48,.86);
   }
+  /* Matrix: 黑底荧光绿 + 等宽字 */
+  [data-theme="matrix"]{
+    color-scheme:dark;
+    --bg:#000600; --panel:#031003; --panel2:#061c06; --line:#124d12;
+    --text:#39ff14; --muted:#1f9c1f; --accent:#00ff41; --glow:#b6ff00;
+    --btn-bg:#061c06; --btn-text:#39ff14; --btn-border:#124d12;
+    --user-bg:linear-gradient(135deg,#00ff41 0%,#008f11 100%); --user-text:#000600; --active:#0a2c0a;
+    --glass:rgba(0,6,0,.9);
+  }
+  html[data-theme="matrix"] body{font-family:"SFMono-Regular",Consolas,"Liberation Mono",Menlo,monospace;letter-spacing:.02em}
   @media (prefers-color-scheme: light){
     :root:not([data-theme]){
       color-scheme:light;
@@ -1334,6 +1344,7 @@
     <button class="mini" data-th="kanagawa" style="border-left:3px solid #98bb6c">Kanagawa</button>
     <button class="mini" data-th="one-dark" style="border-left:3px solid #61afef">One Dark</button>
     <button class="mini" data-th="ayu-mirage" style="border-left:3px solid #ffcc66">Ayu Mirage</button>
+    <button class="mini" data-th="matrix" style="border-left:3px solid #00ff41">Matrix</button>
   </div>
   <div class="hint" id="settingsUpdateStatus"></div>
   <div class="row"><button onclick="document.getElementById('profileDlg').close()">取消</button><button class="primary" id="profileSave">保存</button></div>
@@ -3663,18 +3674,19 @@ $('input').addEventListener('keydown',e=>{
 // ---------- 主题: 跟随系统 / 明暗 / 6 套开源配色 ----------
 // 色板来源: GitHub Primer、Catppuccin Mocha、Nord、Gruvbox、Dracula、Everforest
 const THEME_KEY = "bolloon_theme";
-const THEMES = ["auto", "light", "dark", "github", "catppuccin", "nord", "gruvbox", "dracula", "everforest", "rose-pine", "solarized", "tokyo-night", "kanagawa", "one-dark", "ayu-mirage"];
+const THEMES = ["auto", "light", "dark", "github", "catppuccin", "nord", "gruvbox", "dracula", "everforest", "rose-pine", "solarized", "tokyo-night", "kanagawa", "one-dark", "ayu-mirage", "matrix"];
 const THEME_LABELS = {
   auto: "跟随系统", light: "浅色", dark: "深色", github: "GitHub",
   catppuccin: "Catppuccin", nord: "Nord", gruvbox: "Gruvbox",
   dracula: "Dracula", everforest: "Everforest", "rose-pine": "Rose Pine",
   solarized: "Solarized", "tokyo-night": "Tokyo Night", kanagawa: "Kanagawa",
-  "one-dark": "One Dark", "ayu-mirage": "Ayu Mirage",
+  "one-dark": "One Dark", "ayu-mirage": "Ayu Mirage", matrix: "Matrix",
 };
 const THEME_GLYPHS = {
   auto: "◐", light: "☀", dark: "☾", github: "GH", catppuccin: "CP",
   nord: "ND", gruvbox: "GR", dracula: "DR", everforest: "EF", "rose-pine": "RP",
   solarized: "SO", "tokyo-night": "TN", kanagawa: "KA", "one-dark": "OD", "ayu-mirage": "AY",
+  matrix: "MX",
 };
 function themePref() {
   try {

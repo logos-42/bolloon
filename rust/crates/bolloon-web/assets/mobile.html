@@ -30,6 +30,8 @@ html[data-theme="tokyo-night"]{--bg:#1a1b26;--card:#24283b;--card2:#292e42;--lin
 html[data-theme="kanagawa"]{--bg:#1f1f28;--card:#2a2a37;--card2:#363646;--line:#54546d;--text:#dcd7ba;--muted:#727169;--accent:#98bb6c;--accent-ink:#1f1f28;--danger:#e46876;--ok:#7aa89f}
 html[data-theme="one-dark"]{--bg:#282c34;--card:#21252b;--card2:#2c313c;--line:#3f4451;--text:#abb2bf;--muted:#5c6370;--accent:#61afef;--accent-ink:#282c34;--danger:#e06c75;--ok:#98c379}
 html[data-theme="ayu-mirage"]{--bg:#1f2430;--card:#191e2a;--card2:#242936;--line:#5c6773;--text:#cbccc6;--muted:#5c6773;--accent:#ffcc66;--accent-ink:#1f2430;--danger:#f07178;--ok:#aad76c}
+html[data-theme="matrix"]{--bg:#000600;--card:#031003;--card2:#061c06;--line:#124d12;--text:#39ff14;--muted:#1f9c1f;--accent:#00ff41;--accent-ink:#000600;--danger:#ff3b3b;--ok:#00ff41}
+html[data-theme="matrix"] body{font-family:"SFMono-Regular",Consolas,"Liberation Mono",Menlo,monospace;letter-spacing:.02em}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 button.on{outline:2px solid var(--accent);outline-offset:1px}
 html,body{height:100%;overflow:hidden;background:var(--bg)}
@@ -386,9 +388,9 @@ function fail(e){toast(e&&e.message?e.message:'操作失败',3200);console.error
 
 /* 主题：跟随系统 / 明暗 / 6 套开源配色 */
 const THEME_KEY='bolloon_theme';
-const THEMES=['auto','light','dark','github','catppuccin','nord','gruvbox','dracula','everforest','rose-pine','solarized','tokyo-night','kanagawa','one-dark','ayu-mirage'];
-const THEME_LABELS={auto:'跟随系统',light:'浅色',dark:'深色',github:'GitHub',catppuccin:'Catppuccin',nord:'Nord',gruvbox:'Gruvbox',dracula:'Dracula',everforest:'Everforest','rose-pine':'Rose Pine',solarized:'Solarized','tokyo-night':'Tokyo Night',kanagawa:'Kanagawa','one-dark':'One Dark','ayu-mirage':'Ayu Mirage'};
-const THEME_META={light:'#f4f4ee',dark:'#141412',github:'#0d1117',catppuccin:'#1e1e2e',nord:'#2e3440',gruvbox:'#282828',dracula:'#282a36',everforest:'#272e33','rose-pine':'#191724',solarized:'#002b36','tokyo-night':'#1a1b26',kanagawa:'#1f1f28','one-dark':'#282c34','ayu-mirage':'#1f2430'};
+const THEMES=['auto','light','dark','github','catppuccin','nord','gruvbox','dracula','everforest','rose-pine','solarized','tokyo-night','kanagawa','one-dark','ayu-mirage','matrix'];
+const THEME_LABELS={auto:'跟随系统',light:'浅色',dark:'深色',github:'GitHub',catppuccin:'Catppuccin',nord:'Nord',gruvbox:'Gruvbox',dracula:'Dracula',everforest:'Everforest','rose-pine':'Rose Pine',solarized:'Solarized','tokyo-night':'Tokyo Night',kanagawa:'Kanagawa','one-dark':'One Dark','ayu-mirage':'Ayu Mirage',matrix:'Matrix'};
+const THEME_META={light:'#f4f4ee',dark:'#141412',github:'#0d1117',catppuccin:'#1e1e2e',nord:'#2e3440',gruvbox:'#282828',dracula:'#282a36',everforest:'#272e33','rose-pine':'#191724',solarized:'#002b36','tokyo-night':'#1a1b26',kanagawa:'#1f1f28','one-dark':'#282c34','ayu-mirage':'#1f2430',matrix:'#000600'};
 const themePref=()=>{try{const v=localStorage.getItem(THEME_KEY)||'auto';return THEMES.includes(v)?v:'auto';}catch(_){return 'auto';}};
 function applyTheme(pref){
   const p=THEMES.includes(pref)?pref:'auto';
@@ -922,7 +924,8 @@ SUBLD.settings=async()=>{
     '<div class="btns" style="margin-top:8px"><button class="btn" data-th="github">GitHub</button><button class="btn" data-th="catppuccin">Catppuccin</button><button class="btn" data-th="nord">Nord</button></div>'+
     '<div class="btns" style="margin-top:8px"><button class="btn" data-th="gruvbox">Gruvbox</button><button class="btn" data-th="dracula">Dracula</button><button class="btn" data-th="everforest">Everforest</button></div>'+
     '<div class="btns" style="margin-top:8px"><button class="btn" data-th="rose-pine">Rose Pine</button><button class="btn" data-th="solarized">Solarized</button><button class="btn" data-th="tokyo-night">Tokyo Night</button></div>'+
-    '<div class="btns" style="margin-top:8px"><button class="btn" data-th="kanagawa">Kanagawa</button><button class="btn" data-th="one-dark">One Dark</button><button class="btn" data-th="ayu-mirage">Ayu Mirage</button></div></div>'+
+    '<div class="btns" style="margin-top:8px"><button class="btn" data-th="kanagawa">Kanagawa</button><button class="btn" data-th="one-dark">One Dark</button><button class="btn" data-th="ayu-mirage">Ayu Mirage</button></div>'+
+    '<div class="btns" style="margin-top:8px"><button class="btn" data-th="matrix">Matrix 绿色</button></div></div>'+
     '<div class="h">功能</div><div class="list">'+
     '<button class="item" data-open="wallet"><span class="av">W</span><span class="grow"><span class="t">钱包与代币</span></span><span class="badge">›</span></button>'+
     '<button class="item" data-open="plugins"><span class="av">P</span><span class="grow"><span class="t">插件</span></span><span class="badge">›</span></button>'+
