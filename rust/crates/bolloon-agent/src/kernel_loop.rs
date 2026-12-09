@@ -17,6 +17,15 @@ use bolloon_llm::{ChatMessage, GenerateParams, GenerateResult, LlmRuntime, ToolS
 const CONTINUE_NUDGE: &str =
     "（自检：你刚才那一段还没对齐我最初的目标。接着做 —— 该用工具就用工具，别复述已完成的部分。）";
 
+/// 用户主动中断不是瞬时错误：不能进入重试退避，否则 Ctrl+C 后还要再等 2s/4s。
+fn is_user_interrupt(e: &str) -> bool {
+    let low = e.to_lowercase();
+    low.contains("已停止")
+        || low.contains("用户中断")
+        || low.contains("interrupt")
+        || low.contains("cancel")
+}
+
 /// 循环策略（模型调用的组成方式；Pi adapter 与 native adapter 共用）
 ///
 /// 流式渲染/中断监听这类"怎么调模型"的差异属于**策略**（在 `call` 内部自理），
@@ -461,7 +470,7 @@ impl<S: LoopStrategy> KernelLoop<S> {
                             self.health.record_attempt(false);
                             last_err = e.clone();
                             // 用户中止不是瞬时错误: 重试只会让他等更久
-                            if e.contains("已停止") {
+                            if is_user_interrupt(&e) {
                                 break;
                             }
                             if attempt < retries {
@@ -1189,5 +1198,15 @@ mod tests {
             "你是被覆盖后的提示",
             "配置的 prompt 覆盖必须替换 system, 而不是把它追加到身份提示后面"
         );
+    }
+
+    #[test]
+    fn user_interrupt_is_not_a_retryable_error() {
+        assert!(is_user_interrupt("用户中断"));
+        assert!(is_user_interrupt("已停止"));
+        assert!(is_user_interrupt("INTERRUPTED by user"));
+        assert!(is_user_interrupt("operation cancelled"));
+        assert!(!is_user_interrupt("HTTP 500"));
+        assert!(!is_user_interrupt("timeout"));
     }
 }

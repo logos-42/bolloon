@@ -2543,6 +2543,7 @@ async fn run_chat(channel: &str, resume: Option<&str>) -> anyhow::Result<()> {
         // **成功/失败都要跑**: 没配 key 时也要把队列/插话/loop 推完 (每轮失败就停, 不刷屏)。
         // 单次会话内最多 6 轮自动, 防止把终端吞住; 用户下次输入仍优先。
         let mut auto_rounds = 0usize;
+        let mut auto_errors = 0usize;
         loop {
             auto_rounds += 1;
             if auto_rounds > 6 {
@@ -2572,6 +2573,7 @@ async fn run_chat(channel: &str, resume: Option<&str>) -> anyhow::Result<()> {
             .await
             {
                 Ok(()) => {
+                    auto_errors = 0;
                     if is_loop {
                         for l in sess.after_loop_turn(&ctx).await {
                             emit(&mut chrome, full, &[l]);
@@ -2581,7 +2583,24 @@ async fn run_chat(channel: &str, resume: Option<&str>) -> anyhow::Result<()> {
                 }
                 Err(e) => {
                     emit(&mut chrome, full, &[format!("✗ 自动循环: {e}")]);
-                    break;
+                    let low = e.to_lowercase();
+                    if low.contains("用户中断")
+                        || low.contains("已停止")
+                        || low.contains("interrupt")
+                        || low.contains("cancel")
+                    {
+                        break;
+                    }
+                    // 单次模型抖动不应永久停掉 loop；连续 3 次失败才暂停，防刷屏。
+                    auto_errors += 1;
+                    if auto_errors >= 3 {
+                        emit(
+                            &mut chrome,
+                            full,
+                            &["… 自动循环连续失败 3 次，先停下 (/busy interrupt 可整体暂停)".to_string()],
+                        );
+                        break;
+                    }
                 }
             }
         }
@@ -2766,18 +2785,27 @@ impl<'a> bolloon_agent::kernel_loop::LoopStrategy for CliStrategy<'a> {
                 .checked_sub(std::time::Duration::from_secs(1))
                 .unwrap_or_else(std::time::Instant::now);
             let mut watch = self.watch.lock().await;
+            // generate_streaming_full 返回时会 drop 回调 sender；biased select 若继续
+            // 选择已关闭的 recv()，None 会立刻就绪并无限抢占，模型 future 永远不再被 poll。
+            // 收到 None 后关闭对应分支，直到 fut 收口。
+            let mut body_open = true;
+            let mut thought_open = true;
             let r = loop {
                 tokio::select! {
                     biased; // TLA 活性: 中断与响应同时就绪时, 优先处理中断
-                    maybe = rx.recv() => {
-                        if let Some(d) = maybe {
-                            acc.push_str(&d);
+                    maybe = rx.recv(), if body_open => {
+                        match maybe {
+                            Some(d) => acc.push_str(&d),
+                            None => body_open = false,
                         }
                     }
-                    maybe = thought_rx.recv() => {
-                        if let Some(d) = maybe {
-                            let mut ui = self.ui.lock().await;
-                            ui.thought.push(&d);
+                    maybe = thought_rx.recv(), if thought_open => {
+                        match maybe {
+                            Some(d) => {
+                                let mut ui = self.ui.lock().await;
+                                ui.thought.push(&d);
+                            }
+                            None => thought_open = false,
                         }
                     }
                     // **一次 Ctrl+C = 中断这一回合** (raw 模式下不会有 SIGINT, 只能读键)
