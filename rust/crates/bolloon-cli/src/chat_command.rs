@@ -1414,7 +1414,11 @@ impl ChatSession {
             Some(m) => {
                 // TLA: 显式迁移守卫 + 自迁移 no-op (不重复落盘)
                 if !BusyMode::can_transition(self.busy, m) {
-                    return vec![format!("✗ 非法调度迁移: {} → {}", self.busy.label(), m.label())];
+                    return vec![format!(
+                        "✗ 非法调度迁移: {} → {}",
+                        self.busy.label(),
+                        m.label()
+                    )];
                 }
                 if self.busy == m {
                     return vec![format!("（已经是 {}，无需切换）", m.label())];
@@ -3286,7 +3290,11 @@ fn phone_lines(args: &str) -> Vec<String> {
         let p = hex::decode(pk).ok()?;
         let key: [u8; 32] = p.as_slice().try_into().ok()?;
         let sig64: [u8; 64] = s.as_slice().try_into().ok()?;
-        Some(bolloon_p2p::KeyPair::verify(&key, signed.as_bytes(), &sig64))
+        Some(bolloon_p2p::KeyPair::verify(
+            &key,
+            signed.as_bytes(),
+            &sig64,
+        ))
     })()
     .unwrap_or(false);
     let masked = if phone.len() >= 7 {
@@ -3297,10 +3305,19 @@ fn phone_lines(args: &str) -> Vec<String> {
     let mut out = vec![
         format!("手机号: {masked}"),
         format!("DID: {did}"),
-        format!("绑定签名: {}", if verified { "✓ 有效" } else { "✗ 无效 (文件可能被改)" }),
+        format!(
+            "绑定签名: {}",
+            if verified {
+                "✓ 有效"
+            } else {
+                "✗ 无效 (文件可能被改)"
+            }
+        ),
     ];
     if args.trim() == "status" || args.trim().is_empty() {
-        out.push("提示: 对方凭手机号能否查到你, 还取决于双方是否交换过连接码 / 是否开了 DIAP+DHT".into());
+        out.push(
+            "提示: 对方凭手机号能否查到你, 还取决于双方是否交换过连接码 / 是否开了 DIAP+DHT".into(),
+        );
     }
     out
 }
@@ -3406,14 +3423,11 @@ async fn pty_lines(args: &str) -> Vec<String> {
             let Some(id) = parts.get(1).and_then(|s| s.parse::<u32>().ok()) else {
                 return vec![usage.into()];
             };
-            let sock = crate::pty_daemon::socket_path(
-                &crate::pty_daemon::pty_dir(home.root()),
-                id,
-            );
+            let sock = crate::pty_daemon::socket_path(&crate::pty_daemon::pty_dir(home.root()), id);
             if !sock.exists() {
-                return vec![
-                    format!("✗ 终端{id} 没有存活会话 (用 `bolloon pty list` 查看)"),
-                ];
+                return vec![format!(
+                    "✗ 终端{id} 没有存活会话 (用 `bolloon pty list` 查看)"
+                )];
             }
             match crate::pty_daemon::attach_blocking(&sock) {
                 Ok(()) => vec![format!("（已断开终端{id}, 会话仍在后台运行）")],
@@ -4230,14 +4244,20 @@ mod tests {
         let modes = [BusyMode::Steer, BusyMode::Queue, BusyMode::Interrupt];
         for from in modes {
             for to in modes {
-                assert!(BusyMode::can_transition(from, to), "{from:?} → {to:?} 应合法");
+                assert!(
+                    BusyMode::can_transition(from, to),
+                    "{from:?} → {to:?} 应合法"
+                );
             }
         }
         assert!(BusyMode::Interrupt.is_paused());
         assert!(!BusyMode::Steer.is_paused());
         assert!(!BusyMode::Queue.is_paused());
         // Interrupt → Steer 可恢复 (不是终态吸收)
-        assert!(BusyMode::can_transition(BusyMode::Interrupt, BusyMode::Steer));
+        assert!(BusyMode::can_transition(
+            BusyMode::Interrupt,
+            BusyMode::Steer
+        ));
     }
 
     /// `/queue` 全套: 排队/列表/编辑/移动/删除/清空
@@ -4401,7 +4421,12 @@ mod tests {
     /// TLA: JobStatus 终态吸收 (abort 后迟到的 Done 不得覆盖)
     #[test]
     fn tla_job_terminal_absorbing() {
-        let states = [JobStatus::Running, JobStatus::Done, JobStatus::Failed, JobStatus::Aborted];
+        let states = [
+            JobStatus::Running,
+            JobStatus::Done,
+            JobStatus::Failed,
+            JobStatus::Aborted,
+        ];
         for from in states {
             for to in states {
                 if from.is_terminal() && from != to {
@@ -4412,9 +4437,18 @@ mod tests {
                 }
             }
         }
-        assert!(!JobStatus::can_transition(JobStatus::Aborted, JobStatus::Done));
-        assert!(JobStatus::can_transition(JobStatus::Running, JobStatus::Done));
-        assert!(!JobStatus::can_transition(JobStatus::Running, JobStatus::Running));
+        assert!(!JobStatus::can_transition(
+            JobStatus::Aborted,
+            JobStatus::Done
+        ));
+        assert!(JobStatus::can_transition(
+            JobStatus::Running,
+            JobStatus::Done
+        ));
+        assert!(!JobStatus::can_transition(
+            JobStatus::Running,
+            JobStatus::Running
+        ));
     }
 
     /// 真实 JobFlag: abort 后迟到 Done 被终态守卫拒绝
@@ -4433,7 +4467,10 @@ mod tests {
             all[0].status = JobStatus::Aborted;
         }
         let flag = JobFlag(jobs);
-        assert!(!flag.set_by_path(&path, JobStatus::Done), "迟到 Done 应被拒");
+        assert!(
+            !flag.set_by_path(&path, JobStatus::Done),
+            "迟到 Done 应被拒"
+        );
         assert_eq!(
             flag.0.lock().unwrap()[0].status,
             JobStatus::Aborted,

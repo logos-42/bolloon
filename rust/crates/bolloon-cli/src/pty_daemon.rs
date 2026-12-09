@@ -164,7 +164,10 @@ pub fn kill_session(home_root: &Path, id: u32) -> Result<(), String> {
         // 用 kill(2) 而不是 shell, 避免注入
         let rc = unsafe { libc::kill(m.pid as libc::pid_t, libc::SIGTERM) };
         if rc != 0 {
-            return Err(format!("杀会话 {id} 失败: {}", std::io::Error::last_os_error()));
+            return Err(format!(
+                "杀会话 {id} 失败: {}",
+                std::io::Error::last_os_error()
+            ));
         }
     }
     #[cfg(not(unix))]

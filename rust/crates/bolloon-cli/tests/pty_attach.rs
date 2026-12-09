@@ -82,8 +82,10 @@ async fn two_clients_attach_and_survive_restart() {
             let out = daemon.wait_with_output().ok();
             panic!(
                 "daemon 没起来: stdout={:?} stderr={:?}",
-                out.as_ref().map(|o| String::from_utf8_lossy(&o.stdout).to_string()),
-                out.as_ref().map(|o| String::from_utf8_lossy(&o.stderr).to_string())
+                out.as_ref()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).to_string()),
+                out.as_ref()
+                    .map(|o| String::from_utf8_lossy(&o.stderr).to_string())
             );
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -122,7 +124,11 @@ async fn two_clients_attach_and_survive_restart() {
         .env("BOLLOON_HOME", &home_str)
         .output()
         .expect("run pty-kill");
-    assert!(out.status.success(), "pty-kill 失败: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "pty-kill 失败: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(!sock.exists(), "socket 应被清理");
     assert!(!meta.exists(), "meta 应被清理");
 
