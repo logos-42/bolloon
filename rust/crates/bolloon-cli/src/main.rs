@@ -4198,8 +4198,16 @@ fn version_newer(a: &str, b: &str) -> bool {
 /// GitHub release 仓库 — 自动更新唯一事实源 (npm 只作参照, 不再作为下载源)
 const UPDATE_REPO: &str = "logos-42/bolloon";
 
-/// GitHub 最新 release 版本号 (tag_name, 如 "v0.7.13" → "0.7.13")
-fn github_latest_version() -> Result<String, String> {
+/// GitHub release 元数据 (自动更新唯一事实源)
+struct ReleasePlan {
+    tag: String,
+    asset: &'static str,
+    bin_url: String,
+    sums_url: String,
+}
+
+/// 拉取最新 release JSON，返回 (去 v 的 tag, 原始响应)
+fn fetch_release_json() -> Result<(String, serde_json::Value), String> {
     let url = format!("https://api.github.com/repos/{UPDATE_REPO}/releases/latest");
     let j: serde_json::Value = ureq::get(&url)
         .set("User-Agent", "bolloon-cli")
@@ -4209,8 +4217,41 @@ fn github_latest_version() -> Result<String, String> {
         .map_err(|e| format!("GitHub API 请求失败: {e}"))?
         .into_json()
         .map_err(|e| format!("GitHub API 响应解析失败: {e}"))?;
-    let tag = j["tag_name"].as_str().ok_or("GitHub API 响应缺 tag_name")?;
-    Ok(tag.trim_start_matches('v').to_string())
+    let tag = j["tag_name"]
+        .as_str()
+        .ok_or("GitHub API 响应缺 tag_name")?
+        .trim_start_matches('v')
+        .to_string();
+    Ok((tag, j))
+}
+
+/// 拉取最新 release 的 tag + 本平台资产/校验和下载地址
+fn fetch_release_plan() -> Result<ReleasePlan, String> {
+    let asset = release_asset_name()?;
+    let (tag, j) = fetch_release_json()?;
+    let assets = j["assets"].as_array().ok_or("GitHub API 响应缺 assets")?;
+    let pick = |name: &str| -> Result<String, String> {
+        assets
+            .iter()
+            .find(|x| x["name"].as_str() == Some(name))
+            .and_then(|x| x["browser_download_url"].as_str())
+            .map(String::from)
+            .ok_or(format!("release {tag} 没有 {name} 资产"))
+    };
+    let bin_url = pick(asset)?;
+    let sums_url = pick("SHA256SUMS.txt")?;
+    Ok(ReleasePlan {
+        tag,
+        asset,
+        bin_url,
+        sums_url,
+    })
+}
+
+/// GitHub 最新 release 版本号 (tag_name, 如 "v0.7.13" → "0.7.13")
+/// 只读 tag, 不依赖本平台资产 — Intel mac 等无资产平台也能 check
+fn github_latest_version() -> Result<String, String> {
+    fetch_release_json().map(|(tag, _)| tag)
 }
 
 /// 当前平台对应的 release 资产名（与 .github/workflows/rust-release.yml 的 matrix 对齐）
@@ -4236,8 +4277,8 @@ fn expected_sha256(sums: &str, asset: &str) -> Option<String> {
     })
 }
 
-/// 下载到本地文件
-fn download_to(url: &str, dest: &std::path::Path) -> Result<(), String> {
+/// 下载到本地文件，返回字节数
+fn download_to(url: &str, dest: &std::path::Path) -> Result<u64, String> {
     let mut reader = ureq::get(url)
         .set("User-Agent", "bolloon-cli")
         .timeout(std::time::Duration::from_secs(300))
@@ -4245,8 +4286,7 @@ fn download_to(url: &str, dest: &std::path::Path) -> Result<(), String> {
         .map_err(|e| format!("下载失败 ({url}): {e}"))?
         .into_reader();
     let mut f = std::fs::File::create(dest).map_err(|e| format!("写 {dest:?} 失败: {e}"))?;
-    std::io::copy(&mut reader, &mut f).map_err(|e| format!("下载内容写入失败: {e}"))?;
-    Ok(())
+    std::io::copy(&mut reader, &mut f).map_err(|e| format!("下载内容写入失败: {e}"))
 }
 
 /// SHA256 校验
@@ -4260,66 +4300,78 @@ fn verify_sha256(path: &std::path::Path, want: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// CLI 环境：下载 GitHub 最新 release 资产 (SHA256 校验) 并原子替换本机二进制
-fn install_via_github() -> Result<String, String> {
-    let asset = release_asset_name()?;
-    let url = format!("https://api.github.com/repos/{UPDATE_REPO}/releases/latest");
-    let j: serde_json::Value = ureq::get(&url)
-        .set("User-Agent", "bolloon-cli")
-        .set("Accept", "application/vnd.github+json")
-        .timeout(std::time::Duration::from_secs(15))
-        .call()
-        .map_err(|e| format!("GitHub API 请求失败: {e}"))?
-        .into_json()
-        .map_err(|e| format!("GitHub API 响应解析失败: {e}"))?;
-    let tag = j["tag_name"]
-        .as_str()
-        .ok_or("GitHub API 响应缺 tag_name")?
-        .trim_start_matches('v')
-        .to_string();
-    let assets = j["assets"].as_array().ok_or("GitHub API 响应缺 assets")?;
-    let pick = |name: &str| -> Result<String, String> {
-        assets
-            .iter()
-            .find(|x| x["name"].as_str() == Some(name))
-            .and_then(|x| x["browser_download_url"].as_str())
-            .map(String::from)
-            .ok_or(format!("release {tag} 没有 {name} 资产"))
-    };
-    let bin_url = pick(asset)?;
-    let sums_url = pick("SHA256SUMS.txt")?;
-
-    // 先下到 exe 同目录的临时文件 (同分区 ⇒ rename 原子)
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let tmp = exe.with_extension("update-download");
+/// 下载并校验新二进制 (静默步骤, 交互框格与文本分步输出共用)；返回二进制字节数
+fn download_and_verify(
+    plan: &ReleasePlan,
+    exe: &std::path::Path,
+    tmp: &std::path::Path,
+) -> Result<u64, String> {
+    let n = download_to(&plan.bin_url, tmp)?;
     let sums_tmp = exe.with_extension("update-sums");
-    download_to(&bin_url, &tmp)?;
-    download_to(&sums_url, &sums_tmp)?;
+    download_to(&plan.sums_url, &sums_tmp)?;
     let sums = std::fs::read_to_string(&sums_tmp).unwrap_or_default();
     let _ = std::fs::remove_file(&sums_tmp);
 
     // 校验不过就删临时文件直接报错, 绝不落盘替换 (fail-closed)
-    let want = expected_sha256(&sums, asset).ok_or("SHA256SUMS.txt 里没有本平台条目 — 不安装")?;
-    if let Err(e) = verify_sha256(&tmp, &want) {
-        let _ = std::fs::remove_file(&tmp);
+    let want =
+        expected_sha256(&sums, plan.asset).ok_or("SHA256SUMS.txt 里没有本平台条目 — 不安装")?;
+    if let Err(e) = verify_sha256(tmp, &want) {
+        let _ = std::fs::remove_file(tmp);
         return Err(e);
     }
+    Ok(n)
+}
 
-    // 原子替换: 旧二进制 → .bak, 新二进制 → exe; 替换失败回滚
+/// 原子替换二进制: 旧 → .bak, 新 → exe; 替换失败回滚
+fn replace_binary(exe: &std::path::Path, tmp: &std::path::Path) -> Result<(), String> {
     let bak = exe.with_extension("bak");
     let _ = std::fs::remove_file(&bak);
-    std::fs::rename(&exe, &bak).map_err(|e| format!("备份旧二进制失败: {e}"))?;
-    if let Err(e) = std::fs::rename(&tmp, &exe) {
-        let _ = std::fs::rename(&bak, &exe);
+    std::fs::rename(exe, &bak).map_err(|e| format!("备份旧二进制失败: {e}"))?;
+    if let Err(e) = std::fs::rename(tmp, exe) {
+        let _ = std::fs::rename(&bak, exe);
         return Err(format!("替换二进制失败: {e}"));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755));
+        let _ = std::fs::set_permissions(exe, std::fs::Permissions::from_mode(0o755));
     }
     let _ = std::fs::remove_file(&bak);
-    Ok(tag)
+    Ok(())
+}
+
+/// CLI 环境：下载 GitHub 最新 release 资产 (SHA256 校验) 并原子替换本机二进制
+fn install_via_github() -> Result<String, String> {
+    let plan = fetch_release_plan()?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let tmp = exe.with_extension("update-download");
+    download_and_verify(&plan, &exe, &tmp)?;
+    replace_binary(&exe, &tmp)?;
+    Ok(plan.tag)
+}
+
+/// 人类可读字节数 (B / KB / MB / GB)
+fn human_size(n: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut v = n as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < 3 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.1} {}", UNITS[i])
+    }
+}
+
+/// 本机节点是否在跑 (更新提示用: 新版本要重启节点才生效)
+fn local_node_running() -> bool {
+    ureq::get("http://127.0.0.1:54188/")
+        .timeout(std::time::Duration::from_millis(800))
+        .call()
+        .is_ok()
 }
 
 /// Tauri 环境：复用已验签链（latest.json + .sig minisign）
@@ -4450,33 +4502,96 @@ async fn run_update_interactive(chrome: &mut bolloon_tui::Chrome, full: bool) {
     }
 }
 
+/// 文本模式检查更新 (分步进度风格)
+fn run_update_check() -> anyhow::Result<()> {
+    let local = env!("CARGO_PKG_VERSION").to_string();
+    println!("正在检查 Bolloon 更新…\n");
+    println!("→ 更新源: GitHub release (logos-42/bolloon)");
+    println!("→ 当前版本: v{local}");
+    match github_latest_version() {
+        Ok(latest) => {
+            println!("→ GitHub 最新版: v{latest}\n");
+            if version_newer(&latest, &local) {
+                println!("⬆ 有新版本 v{latest} 可用 — 运行 `bolloon update install`");
+            } else {
+                println!("✓ 已是最新版本");
+            }
+        }
+        Err(e) => println!(
+            "✗ 拿不到最新版本: {e}\n  → 稍后重试, 或到 https://github.com/logos-42/bolloon/releases 查看"
+        ),
+    }
+    Ok(())
+}
+
+/// 文本模式安装更新 (分步进度风格, 与交互框格共用同一套安装步骤)
+fn run_update_install() -> anyhow::Result<()> {
+    let local = env!("CARGO_PKG_VERSION").to_string();
+    println!("正在更新 Bolloon…\n");
+    println!("→ 更新源: GitHub release (logos-42/bolloon)");
+    println!("→ 当前版本: v{local}");
+
+    // 桌面 App 环境如实拒绝, 不假装安装
+    let exe = std::env::current_exe()?;
+    if detect_update_env(&exe) == UpdateEnv::TauriApp {
+        println!("⚠ 桌面 App 更新请在 App 内触发 (Tauri 更新器含 minisign 验签)");
+        return Ok(());
+    }
+
+    println!("→ 拉取最新 release 信息...");
+    let plan = match fetch_release_plan() {
+        Ok(p) => p,
+        Err(e) => {
+            println!("✗ 更新失败: {e}");
+            return Ok(());
+        }
+    };
+    if !version_newer(&plan.tag, &local) {
+        println!("✓ 已是最新版本 (v{local})，无需更新");
+        return Ok(());
+    }
+    println!("→ 发现新版本 v{} ({})", plan.tag, plan.asset);
+    if local_node_running() {
+        println!("→ 检测到本机节点运行中 (127.0.0.1:54188): 新版本重启节点后生效");
+    }
+
+    let tmp = exe.with_extension("update-download");
+    println!("→ 下载 {}...", plan.asset);
+    match download_and_verify(&plan, &exe, &tmp) {
+        Ok(bytes) => {
+            println!("  ✓ 下载完成 ({})", human_size(bytes));
+            println!("  ✓ SHA256 校验通过");
+        }
+        Err(e) => {
+            println!("✗ 更新失败: {e}");
+            return Ok(());
+        }
+    }
+    match replace_binary(&exe, &tmp) {
+        Ok(()) => println!("  ✓ 二进制已原子替换 (替换失败自动回滚)"),
+        Err(e) => {
+            println!("✗ 更新失败: {e}");
+            return Ok(());
+        }
+    }
+
+    println!(
+        "\n✓ 更新完成! (v{local} → v{}) [{UPDATE_REPO} @ v{}]",
+        plan.tag, plan.tag
+    );
+    println!("\n→ 当前进程仍是旧版, 重启 bolloon / 节点后生效");
+    println!("提示: 现在可以:");
+    println!("  bolloon web        # 启动网页端节点");
+    println!("  bolloon chat       # 进入交互式 TUI 会话");
+    println!("  bolloon model      # 选择模型供应商");
+    println!("  /update            # 会话内检查/安装更新");
+    Ok(())
+}
+
 fn run_update(action: UpdateAction) -> anyhow::Result<()> {
     match action {
-        UpdateAction::Check => {
-            let local = env!("CARGO_PKG_VERSION").to_string();
-            let latest = github_latest_version().unwrap_or_else(|_| "unknown".into());
-            println!("当前版本: {local}");
-            println!("GitHub 最新版: {latest}");
-            if version_newer(&latest, &local) {
-                println!("⬆ 有新版本 {latest} 可用 — 运行 `bolloon update install`");
-            } else {
-                println!("已是最新正式版");
-            }
-            Ok(())
-        }
-        UpdateAction::Install => {
-            let exe = std::env::current_exe()?;
-            let env = detect_update_env(&exe);
-            let result = match env {
-                UpdateEnv::Cli => install_via_github(),
-                UpdateEnv::TauriApp => install_via_signed(),
-            };
-            match result {
-                Ok(v) => println!("✅ 安装完成 · {v}"),
-                Err(e) => println!("✗ 安装失败: {e}"),
-            }
-            Ok(())
-        }
+        UpdateAction::Check => run_update_check(),
+        UpdateAction::Install => run_update_install(),
     }
 }
 
@@ -4534,6 +4649,14 @@ mod update_tests {
         );
         assert_eq!(expected_sha256(sums, "bolloon-windows-x86_64.exe"), None);
         assert_eq!(expected_sha256("", "bolloon-macos-arm64"), None);
+    }
+
+    #[test]
+    fn human_size_formatting() {
+        assert_eq!(human_size(512), "512 B");
+        assert_eq!(human_size(2048), "2.0 KB");
+        assert_eq!(human_size(14_680_064), "14.0 MB");
+        assert_eq!(human_size(3_221_225_472), "3.0 GB");
     }
 }
 
