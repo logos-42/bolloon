@@ -2681,6 +2681,8 @@ struct BusyInput {
     draft: String,
     /// 按了 Enter 的整行 (轮末作为 steer 自动跑, 不覆盖正在生成的回答)
     queued: Vec<String>,
+    /// 跨 read 块未收完的转义序列 (SGR 鼠标坐标可能分两次到达)
+    escape: Vec<u8>,
 }
 
 impl BusyInput {
@@ -2705,9 +2707,12 @@ fn utf8_char_len(first: u8) -> usize {
 /// 把 watcher 攒下的原始按键字节解析成草稿/排队消息。
 /// raw 模式下 stdin 只能有一个读者 —— 这里**只读 PENDING, 绝不新开 read_key_raw**。
 fn drain_busy_input(bytes: &[u8], b: &mut BusyInput) {
+    // 上一段没收完的转义前缀先接回来 (SGR 点击常在转义后断开)
+    let mut all = std::mem::take(&mut b.escape);
+    all.extend_from_slice(bytes);
     let mut i = 0usize;
-    while i < bytes.len() {
-        let c = bytes[i];
+    while i < all.len() {
+        let c = all[i];
         match c {
             0x03 => {} // Ctrl+C 已由 watcher 当作中断处理
             0x0d | 0x0a => {
@@ -2721,29 +2726,32 @@ fn drain_busy_input(bytes: &[u8], b: &mut BusyInput) {
                 b.draft.pop();
             }
             0x1b => {
-                // 方向键/功能键: 吞掉一个转义序列, 别把 '[' 'A' 当成正文
+                // 方向键/功能键/SGR 鼠标: 吞掉完整转义序列, 别把参数当正文
                 let start = i;
                 i += 1;
-                if i < bytes.len() && (bytes[i] == b'[' || bytes[i] == b'O') {
+                if i < all.len() && (all[i] == b'[' || all[i] == b'O') {
                     i += 1;
                 }
-                while i < bytes.len()
-                    && i - start < 12
-                    && !bytes[i].is_ascii_alphabetic()
-                    && bytes[i] != b'~'
+                while i < all.len()
+                    && i - start < 16
+                    && !all[i].is_ascii_alphabetic()
+                    && all[i] != b'~'
                 {
                     i += 1;
                 }
-                if i < bytes.len() && i - start < 12 {
-                    i += 1;
+                if i < all.len() && i - start < 16 {
+                    i += 1; // 吃掉终结字母/波浪号
+                } else {
+                    // 跨 read 块被截断: 把这一段留给下次, 绝不漏进草稿
+                    b.escape.extend_from_slice(&all[start..i]);
                 }
                 continue;
             }
             0x00..=0x1f => {} // 其它控制字符
             _ => {
                 let n = utf8_char_len(c);
-                let end = (i + n).min(bytes.len());
-                if let Ok(s) = std::str::from_utf8(&bytes[i..end]) {
+                let end = (i + n).min(all.len());
+                if let Ok(s) = std::str::from_utf8(&all[i..end]) {
                     b.draft.push_str(s);
                     i = end;
                     continue;
@@ -2990,7 +2998,7 @@ impl<'a> bolloon_agent::kernel_loop::LoopObserver for CliObserver<'a> {
                 .arguments
                 .get("commands")
                 .and_then(|v| v.as_array())
-                .and_then(|a| a.first())
+                .and_then(|a| a.last())
                 .and_then(|v| v.as_str())
                 .or_else(|| call.arguments.get("command").and_then(|v| v.as_str()))
                 .unwrap_or("shell")
@@ -5360,6 +5368,18 @@ mod busy_input_tests {
         assert_eq!(b.draft, "中文", "Ctrl+C 由 watcher 处理, 不当正文");
         drain_busy_input(b"\r", &mut b);
         assert_eq!(b.queued, vec!["中文".to_string()]);
+    }
+
+    #[test]
+    fn busy_input_splits_sgr_mouse_across_reads() {
+        let mut b = BusyInput::default();
+        drain_busy_input(b"\x1b[<0;", &mut b);
+        assert!(b.draft.is_empty());
+        drain_busy_input(b"39;24M", &mut b);
+        assert!(b.draft.is_empty(), "SGR 鼠标不能漏进草稿");
+        assert!(b.escape.is_empty(), "收完后缓冲要清空");
+        drain_busy_input("中文".as_bytes(), &mut b);
+        assert_eq!(b.draft, "中文");
     }
 
     #[test]

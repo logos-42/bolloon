@@ -657,6 +657,13 @@ impl Chrome {
                     } else {
                         self.notes.join(" · ")
                     };
+                    // 回合结束 (Activity 回 Idle) 后仍保留「✓ 命令完成」仪表供点击回看
+                    let gauge = self.shell_gauge_text();
+                    let text = if gauge.starts_with('✓') {
+                        gauge
+                    } else {
+                        text
+                    };
                     format!("{C_DIM}{text}{RESET}")
                 }
                 Activity::Note(n) => format!("{C_DIM}{n}{RESET}"),
