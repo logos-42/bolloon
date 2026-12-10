@@ -58,6 +58,8 @@ jobs:
             asset: bolloon-linux-x86_64
           - os: macos-latest
             asset: bolloon-macos-arm64
+          - os: macos-15-intel
+            asset: bolloon-macos-x86_64
           - os: windows-latest
             asset: bolloon-windows-x86_64.exe
     defaults:

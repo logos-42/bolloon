@@ -4208,7 +4208,9 @@ struct ReleasePlan {
 
 /// 拉取最新 release JSON，返回 (去 v 的 tag, 原始响应)
 fn fetch_release_json() -> Result<(String, serde_json::Value), String> {
-    let url = format!("https://api.github.com/repos/{UPDATE_REPO}/releases/latest");
+    // BOLLOON_UPDATE_API_BASE 仅用于测试/自建 release 镜像; 默认是 GitHub 官方 API
+    let url = std::env::var("BOLLOON_UPDATE_API_BASE")
+        .unwrap_or_else(|_| format!("https://api.github.com/repos/{UPDATE_REPO}/releases/latest"));
     let j: serde_json::Value = ureq::get(&url)
         .set("User-Agent", "bolloon-cli")
         .set("Accept", "application/vnd.github+json")
@@ -4225,10 +4227,9 @@ fn fetch_release_json() -> Result<(String, serde_json::Value), String> {
     Ok((tag, j))
 }
 
-/// 拉取最新 release 的 tag + 本平台资产/校验和下载地址
-fn fetch_release_plan() -> Result<ReleasePlan, String> {
+/// 从已拉取的 release JSON 构造本平台更新计划
+fn release_plan_from_json(tag: String, j: serde_json::Value) -> Result<ReleasePlan, String> {
     let asset = release_asset_name()?;
-    let (tag, j) = fetch_release_json()?;
     let assets = j["assets"].as_array().ok_or("GitHub API 响应缺 assets")?;
     let pick = |name: &str| -> Result<String, String> {
         assets
@@ -4248,6 +4249,12 @@ fn fetch_release_plan() -> Result<ReleasePlan, String> {
     })
 }
 
+/// 拉取最新 release 的 tag + 本平台资产/校验和下载地址
+fn fetch_release_plan() -> Result<ReleasePlan, String> {
+    let (tag, j) = fetch_release_json()?;
+    release_plan_from_json(tag, j)
+}
+
 /// GitHub 最新 release 版本号 (tag_name, 如 "v0.7.13" → "0.7.13")
 /// 只读 tag, 不依赖本平台资产 — Intel mac 等无资产平台也能 check
 fn github_latest_version() -> Result<String, String> {
@@ -4258,6 +4265,7 @@ fn github_latest_version() -> Result<String, String> {
 fn release_asset_name() -> Result<&'static str, String> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => Ok("bolloon-macos-arm64"),
+        ("macos", "x86_64") => Ok("bolloon-macos-x86_64"),
         ("linux", "x86_64") => Ok("bolloon-linux-x86_64"),
         ("windows", "x86_64") => Ok("bolloon-windows-x86_64.exe"),
         (os, arch) => Err(format!(
@@ -4277,16 +4285,90 @@ fn expected_sha256(sums: &str, asset: &str) -> Option<String> {
     })
 }
 
-/// 下载到本地文件，返回字节数
-fn download_to(url: &str, dest: &std::path::Path) -> Result<u64, String> {
-    let mut reader = ureq::get(url)
+/// 进度条单行文本 (纯函数, 便于测试)
+fn download_progress_line(label: &str, done: u64, total: Option<u64>) -> String {
+    match total {
+        Some(t) if t > 0 => {
+            let pct = (done * 100 / t).min(100);
+            let filled = (pct as usize * 20) / 100;
+            format!(
+                "  ▶ 下载 {label}  [{}{}] {:>3}% ({}/{})",
+                "█".repeat(filled),
+                "░".repeat(20 - filled),
+                pct,
+                human_size(done),
+                human_size(t)
+            )
+        }
+        _ => format!("  ▶ 下载 {label}  {} 已下载", human_size(done)),
+    }
+}
+
+/// 单行原地刷新的下载进度条 (仅 TTY, 100ms 节流)
+fn render_download_progress(label: &str, done: u64, total: Option<u64>, last_len: &mut usize) {
+    use std::io::Write;
+    let line = download_progress_line(label, done, total);
+    let width = line.chars().count();
+    let pad = last_len.saturating_sub(width);
+    let _ = print!("\r{}{}", line, " ".repeat(pad));
+    let _ = std::io::stdout().flush();
+    *last_len = width;
+}
+
+/// 交互框格更新进度 (done, total), 由下载线程写、TUI 渲染循环读
+static UPDATE_PROGRESS: std::sync::Mutex<Option<(u64, u64)>> = std::sync::Mutex::new(None);
+
+/// 下载到本地文件，返回字节数；label=Some 时在 TTY 下展示实时进度，
+/// box_progress=true 时把进度写进 UPDATE_PROGRESS 供交互框格读取
+fn download_to(
+    url: &str,
+    dest: &std::path::Path,
+    label: Option<&str>,
+    box_progress: bool,
+) -> Result<u64, String> {
+    use std::io::{Read, Write};
+    let resp = ureq::get(url)
         .set("User-Agent", "bolloon-cli")
         .timeout(std::time::Duration::from_secs(300))
         .call()
-        .map_err(|e| format!("下载失败 ({url}): {e}"))?
-        .into_reader();
+        .map_err(|e| format!("下载失败 ({url}): {e}"))?;
+    let total = resp
+        .header("Content-Length")
+        .and_then(|v| v.parse::<u64>().ok());
+    let mut reader = resp.into_reader();
     let mut f = std::fs::File::create(dest).map_err(|e| format!("写 {dest:?} 失败: {e}"))?;
-    std::io::copy(&mut reader, &mut f).map_err(|e| format!("下载内容写入失败: {e}"))
+
+    let animate = label.is_some() && std::io::stdout().is_terminal();
+    let mut buf = [0u8; 64 * 1024];
+    let mut done = 0u64;
+    let mut last_len = 0usize;
+    let mut last_tick = std::time::Instant::now();
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("下载读取失败: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        f.write_all(&buf[..n])
+            .map_err(|e| format!("下载内容写入失败: {e}"))?;
+        done += n as u64;
+        if box_progress {
+            if let Ok(mut p) = UPDATE_PROGRESS.lock() {
+                *p = Some((done, total.unwrap_or(0)));
+            }
+        }
+        if animate && last_tick.elapsed() >= std::time::Duration::from_millis(100) {
+            render_download_progress(label.unwrap(), done, total, &mut last_len);
+            last_tick = std::time::Instant::now();
+        }
+    }
+    if animate {
+        render_download_progress(label.unwrap(), done, total, &mut last_len);
+        let _ = print!("\r{}\r", " ".repeat(last_len));
+        let _ = std::io::stdout().flush();
+    }
+    Ok(done)
 }
 
 /// SHA256 校验
@@ -4305,10 +4387,13 @@ fn download_and_verify(
     plan: &ReleasePlan,
     exe: &std::path::Path,
     tmp: &std::path::Path,
+    show_progress: bool,
+    box_progress: bool,
 ) -> Result<u64, String> {
-    let n = download_to(&plan.bin_url, tmp)?;
+    let label = show_progress.then_some(plan.asset);
+    let n = download_to(&plan.bin_url, tmp, label, box_progress)?;
     let sums_tmp = exe.with_extension("update-sums");
-    download_to(&plan.sums_url, &sums_tmp)?;
+    download_to(&plan.sums_url, &sums_tmp, None, false)?;
     let sums = std::fs::read_to_string(&sums_tmp).unwrap_or_default();
     let _ = std::fs::remove_file(&sums_tmp);
 
@@ -4341,11 +4426,11 @@ fn replace_binary(exe: &std::path::Path, tmp: &std::path::Path) -> Result<(), St
 }
 
 /// CLI 环境：下载 GitHub 最新 release 资产 (SHA256 校验) 并原子替换本机二进制
-fn install_via_github() -> Result<String, String> {
+fn install_via_github(box_progress: bool) -> Result<String, String> {
     let plan = fetch_release_plan()?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let tmp = exe.with_extension("update-download");
-    download_and_verify(&plan, &exe, &tmp)?;
+    download_and_verify(&plan, &exe, &tmp, false, box_progress)?;
     replace_binary(&exe, &tmp)?;
     Ok(plan.tag)
 }
@@ -4374,6 +4459,78 @@ fn local_node_running() -> bool {
         .is_ok()
 }
 
+/// 按监听端口定位本机节点 PID；必须确认进程名含 bolloon 才返回，防端口复用误杀
+fn local_node_pid() -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::process::Command;
+        let out = Command::new("lsof")
+            .args(["-nP", "-tiTCP:54188", "-sTCP:LISTEN"])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let pid = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .find_map(|s| s.trim().parse::<u32>().ok())?;
+        let ps = Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "comm="])
+            .output()
+            .ok()?;
+        let comm = String::from_utf8_lossy(&ps.stdout).to_lowercase();
+        comm.contains("bolloon").then_some(pid)
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+/// 询问并重启本机节点: SIGTERM 旧进程 → 等端口释放 → spawn 新版 `bolloon web`
+fn maybe_restart_local_node(exe: &std::path::Path) {
+    use std::io::Write;
+    if !local_node_running() {
+        return;
+    }
+    if !std::io::stdin().is_terminal() {
+        println!("\n→ 本机节点在跑: 非交互环境不自动重启, 请手动运行 `bolloon web` 加载新版本");
+        return;
+    }
+    print!("→ 重启本机节点 (127.0.0.1:54188) 以加载新版本? [y/N] ");
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    if std::io::stdin().read_line(&mut answer).unwrap_or(0) == 0
+        || !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")
+    {
+        println!("  ~ 已跳过: 稍后手动重启节点生效 (bolloon web)");
+        return;
+    }
+    let Some(pid) = local_node_pid() else {
+        println!("  ⚠ 定位不到节点 PID (需 lsof/ps) — 请手动重启: bolloon web");
+        return;
+    };
+    println!("  ⏸ 暂停旧节点 (pid {pid})");
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(pid as libc::pid_t, libc::SIGTERM);
+    }
+    for _ in 0..30 {
+        if !local_node_running() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if local_node_running() {
+        println!("  ⚠ 旧节点仍未退出, 不启动新进程 (避免端口冲突); 请手动处理 pid {pid}");
+        return;
+    }
+    match bolloon_agent::updater::restart(exe, &["web".to_string()]) {
+        Ok(new_pid) => println!("  ▶ 已重启本机节点 (pid {new_pid})"),
+        Err(e) => println!("  ⚠ 新节点启动失败: {e} — 请手动运行 bolloon web"),
+    }
+}
+
 /// Tauri 环境：复用已验签链（latest.json + .sig minisign）
 fn install_via_signed() -> Result<String, String> {
     // 桌面 App 的验签安装由 Tauri 更新器完成；CLI 内没有 app handle，
@@ -4385,7 +4542,7 @@ fn install_via_signed() -> Result<String, String> {
 fn perform_install() -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     match detect_update_env(&exe) {
-        UpdateEnv::Cli => install_via_github(),
+        UpdateEnv::Cli => install_via_github(true),
         UpdateEnv::TauriApp => install_via_signed(),
     }
 }
@@ -4399,17 +4556,24 @@ async fn run_update_interactive(chrome: &mut bolloon_tui::Chrome, full: bool) {
     }
     let cols = chrome.cols.max(30);
     let started = std::time::Instant::now();
+    if let Ok(mut p) = UPDATE_PROGRESS.lock() {
+        *p = None;
+    }
     let mut task = tokio::task::spawn_blocking(perform_install);
 
     let state = loop {
         let elapsed = started.elapsed().as_millis();
-        let box_lines = render(
-            &UpdateState::Working {
-                msg: "正在安装… 请稍候".into(),
-            },
-            elapsed,
-            cols,
-        );
+        let msg = match UPDATE_PROGRESS.lock().ok().and_then(|p| *p) {
+            Some((done, total)) if total > 0 => format!(
+                "正在安装… {}% ({}/{})",
+                done * 100 / total,
+                human_size(done),
+                human_size(total)
+            ),
+            Some((done, _)) => format!("正在安装… {}", human_size(done)),
+            None => "正在安装… 请稍候".into(),
+        };
+        let box_lines = render(&UpdateState::Working { msg }, elapsed, cols);
         if full {
             bolloon_tui::update_box::redraw_at_top(&box_lines);
         } else {
@@ -4539,17 +4703,26 @@ fn run_update_install() -> anyhow::Result<()> {
     }
 
     println!("→ 拉取最新 release 信息...");
-    let plan = match fetch_release_plan() {
-        Ok(p) => p,
+    // 先比版本再查资产: 无本平台资产的 release 上, 已是最新也该如实说"无需更新"
+    let (tag, json) = match fetch_release_json() {
+        Ok(x) => x,
         Err(e) => {
             println!("✗ 更新失败: {e}");
             return Ok(());
         }
     };
-    if !version_newer(&plan.tag, &local) {
+    if !version_newer(&tag, &local) {
         println!("✓ 已是最新版本 (v{local})，无需更新");
         return Ok(());
     }
+    let plan = match release_plan_from_json(tag, json) {
+        Ok(p) => p,
+        Err(e) => {
+            println!("✗ 更新失败: {e}");
+            println!("  → 该 release 可能尚未发布本平台资产; 可等下个版本或自行编译 bolloon-cli");
+            return Ok(());
+        }
+    };
     println!("→ 发现新版本 v{} ({})", plan.tag, plan.asset);
     if local_node_running() {
         println!("→ 检测到本机节点运行中 (127.0.0.1:54188): 新版本重启节点后生效");
@@ -4557,7 +4730,7 @@ fn run_update_install() -> anyhow::Result<()> {
 
     let tmp = exe.with_extension("update-download");
     println!("→ 下载 {}...", plan.asset);
-    match download_and_verify(&plan, &exe, &tmp) {
+    match download_and_verify(&plan, &exe, &tmp, true, false) {
         Ok(bytes) => {
             println!("  ✓ 下载完成 ({})", human_size(bytes));
             println!("  ✓ SHA256 校验通过");
@@ -4575,11 +4748,12 @@ fn run_update_install() -> anyhow::Result<()> {
         }
     }
 
+    maybe_restart_local_node(&exe);
     println!(
         "\n✓ 更新完成! (v{local} → v{}) [{UPDATE_REPO} @ v{}]",
         plan.tag, plan.tag
     );
-    println!("\n→ 当前进程仍是旧版, 重启 bolloon / 节点后生效");
+    println!("\n→ 当前 CLI 进程仍是旧版, 下次输入 bolloon 即为新版本");
     println!("提示: 现在可以:");
     println!("  bolloon web        # 启动网页端节点");
     println!("  bolloon chat       # 进入交互式 TUI 会话");
@@ -4629,6 +4803,9 @@ mod update_tests {
             ("macos", "aarch64") => {
                 assert_eq!(release_asset_name().unwrap(), "bolloon-macos-arm64")
             }
+            ("macos", "x86_64") => {
+                assert_eq!(release_asset_name().unwrap(), "bolloon-macos-x86_64")
+            }
             ("linux", "x86_64") => {
                 assert_eq!(release_asset_name().unwrap(), "bolloon-linux-x86_64")
             }
@@ -4657,6 +4834,16 @@ mod update_tests {
         assert_eq!(human_size(2048), "2.0 KB");
         assert_eq!(human_size(14_680_064), "14.0 MB");
         assert_eq!(human_size(3_221_225_472), "3.0 GB");
+    }
+
+    #[test]
+    fn download_progress_rendering() {
+        let line = download_progress_line("bolloon-macos-x86_64", 5, Some(10));
+        assert!(line.contains(" 50% "));
+        assert!(line.contains("██████████░░░░░░░░░░"));
+        assert!(line.contains("5 B/10 B"));
+        assert!(download_progress_line("x", 99, Some(50)).contains(" 100% "));
+        assert!(download_progress_line("x", 42, None).contains("42 B 已下载"));
     }
 }
 

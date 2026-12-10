@@ -4007,6 +4007,71 @@ async fn providers(State(st): State<AppState>) -> Json<serde_json::Value> {
     }))
 }
 
+/// 内部更新器资产名 — 与 .github/workflows/rust-release.yml 的 matrix 对齐
+fn update_asset_name() -> Result<&'static str, String> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => Ok("bolloon-macos-arm64"),
+        ("macos", "x86_64") => Ok("bolloon-macos-x86_64"),
+        ("linux", "x86_64") => Ok("bolloon-linux-x86_64"),
+        ("windows", "x86_64") => Ok("bolloon-windows-x86_64.exe"),
+        (os, arch) => Err(format!("暂无 {os}-{arch} 的 release 资产")),
+    }
+}
+
+/// SHA256SUMS.txt 里本平台资产那行: "<hex>  [dist/...]<asset>"
+fn release_expected_sha256(sums: &str, asset: &str) -> Option<String> {
+    sums.lines().find_map(|l| {
+        let mut parts = l.split_whitespace();
+        let hash = parts.next()?;
+        let name = parts.next()?.rsplit('/').next()?;
+        (name == asset).then(|| hash.to_lowercase())
+    })
+}
+
+/// 下载 release 资产并用随附 SHA256SUMS.txt 真校验 (fail-closed: 校验失败不返回字节)
+fn release_asset_bytes(asset: &str) -> Result<Vec<u8>, String> {
+    use sha2::{Digest, Sha256};
+    let base = "https://github.com/logos-42/bolloon/releases/latest/download";
+    let mut out = Vec::new();
+    ureq::get(&format!("{base}/{asset}"))
+        .set("User-Agent", "bolloon-updater")
+        .timeout(std::time::Duration::from_secs(120))
+        .call()
+        .map_err(|e| e.to_string())?
+        .into_reader()
+        .read_to_end(&mut out)
+        .map_err(|e| e.to_string())?;
+    let sums = ureq::get(&format!("{base}/SHA256SUMS.txt"))
+        .set("User-Agent", "bolloon-updater")
+        .timeout(std::time::Duration::from_secs(30))
+        .call()
+        .map_err(|e| e.to_string())?
+        .into_string()
+        .map_err(|e| e.to_string())?;
+    let want =
+        release_expected_sha256(&sums, asset).ok_or("SHA256SUMS.txt 里没有本平台条目 — 不安装")?;
+    let got = hex::encode(Sha256::digest(&out));
+    if got != want {
+        return Err(format!("SHA256 不匹配 (got {got}, want {want}) — 不安装"));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod web_update_tests {
+    use super::*;
+
+    #[test]
+    fn release_sums_parsing() {
+        let sums = "abc123  dist/bolloon-macos-x86_64\ndef456  dist/bolloon-linux-x86_64\n";
+        assert_eq!(
+            release_expected_sha256(sums, "bolloon-macos-x86_64"),
+            Some("abc123".into())
+        );
+        assert_eq!(release_expected_sha256(sums, "bolloon-macos-arm64"), None);
+    }
+}
+
 /// 自动更新检查 (源不可达/无更新 → update_available=false, 前端不显示入口)
 async fn update_check() -> Json<bolloon_agent::updater::UpdateInfo> {
     struct GitHubSource;
@@ -4027,18 +4092,7 @@ async fn update_check() -> Json<bolloon_agent::updater::UpdateInfo> {
                 .ok_or_else(|| "无 tag_name".into())
         }
         fn download(&self) -> Result<Vec<u8>, String> {
-            let bytes = ureq::get(
-                "https://github.com/logos-42/bolloon/releases/latest/download/bolloon-bin",
-            )
-            .timeout(std::time::Duration::from_secs(120))
-            .call()
-            .map_err(|e| e.to_string())?;
-            let mut out = Vec::new();
-            bytes
-                .into_reader()
-                .read_to_end(&mut out)
-                .map_err(|e| e.to_string())?;
-            Ok(out)
+            release_asset_bytes(&update_asset_name()?)
         }
     }
     Json(bolloon_agent::updater::check(&GitHubSource))
@@ -4052,18 +4106,7 @@ async fn update_install() -> Json<serde_json::Value> {
             Ok("latest".into())
         }
         fn download(&self) -> Result<Vec<u8>, String> {
-            let bytes = ureq::get(
-                "https://github.com/logos-42/bolloon/releases/latest/download/bolloon-bin",
-            )
-            .timeout(std::time::Duration::from_secs(120))
-            .call()
-            .map_err(|e| e.to_string())?;
-            let mut out = Vec::new();
-            bytes
-                .into_reader()
-                .read_to_end(&mut out)
-                .map_err(|e| e.to_string())?;
-            Ok(out)
+            release_asset_bytes(&update_asset_name()?)
         }
     }
     let Ok(self_path) = std::env::current_exe() else {
