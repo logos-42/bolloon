@@ -35,10 +35,11 @@ fn no_console_window(cmd: &mut TokioCommand) {
 fn no_console_window(_cmd: &mut TokioCommand) {}
 
 use crate::tool_contract::{ErrorCode, error_evidence, with_error};
+use crate::tool_output::{OutputStream, ToolOutputTapRef};
 use async_trait::async_trait;
 use bolloon_harness::security::guard_shell;
 use bolloon_harness::{EffectKind, ToolCall, ToolDef, ToolExecutor, ToolResult};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command as TokioCommand;
 
 /// 一次调用最多命令条数（防批量滥用）
@@ -204,6 +205,8 @@ pub struct ShellExecutor {
     /// 完全访问（用户显式选择）: 跳过 denylist / 命令白名单 / 路径保护。
     /// **超时 / 取消 / 预算 / 审计不随之撤** —— 它们是运行控制，不是权限门。
     bypass: bool,
+    /// 可选输出观察端口（CLI TUI 用它显示运行中 tail）；失败一律忽略
+    tap: Option<ToolOutputTapRef>,
 }
 
 impl Default for ShellExecutor {
@@ -217,6 +220,7 @@ impl ShellExecutor {
         Self {
             cancel: Arc::new(AtomicBool::new(false)),
             bypass: false,
+            tap: None,
         }
     }
 
@@ -225,16 +229,27 @@ impl ShellExecutor {
         Self {
             cancel,
             bypass: false,
+            tap: None,
         }
     }
 
     /// 带权限模式构造（`bypass` = 完全访问，所有权限开放）
     pub fn with_mode(cancel: Arc<AtomicBool>, bypass: bool) -> Self {
-        Self { cancel, bypass }
+        Self {
+            cancel,
+            bypass,
+            tap: None,
+        }
     }
 
     pub fn with_bypass(mut self, bypass: bool) -> Self {
         self.bypass = bypass;
+        self
+    }
+
+    /// 注入输出观察端口（Agent Port，调用方 Adapter；不影响执行结果）
+    pub fn with_output_tap(mut self, tap: ToolOutputTapRef) -> Self {
+        self.tap = Some(tap);
         self
     }
 
@@ -353,7 +368,15 @@ impl ToolExecutor for ShellExecutor {
         let mut stop_reason: Option<String> = None;
 
         for (i, c) in cmds.iter().enumerate() {
-            let r = run_one(c, timeout_ms, cwd.as_deref(), &self.cancel).await;
+            let r = run_one(
+                c,
+                timeout_ms,
+                cwd.as_deref(),
+                &self.cancel,
+                &call.id,
+                self.tap.clone(),
+            )
+            .await;
             let ok = matches!(r.kind, CmdEnd::Done) && r.exit == Some(0);
             let head = format!("$ {}\n", c);
             let body = match r.kind {
@@ -451,7 +474,43 @@ struct CmdResult {
     ms: u64,
 }
 
-async fn run_one(cmd: &str, timeout_ms: u64, cwd: Option<&str>, cancel: &AtomicBool) -> CmdResult {
+/// 并发排空一条管道：边读边推 tap，边累积到最终输出缓冲。
+/// 观察失败（tap panic 除外）绝不影响命令执行；读错误等同 EOF。
+fn spawn_output_reader<R: AsyncRead + Unpin + Send + 'static>(
+    mut reader: R,
+    stream: OutputStream,
+    tap: Option<ToolOutputTapRef>,
+    call_id: String,
+    buf: Arc<std::sync::Mutex<Vec<u8>>>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut chunk = [0u8; 8192];
+        loop {
+            match reader.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if let Some(t) = &tap {
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            t.push(&call_id, stream, &chunk[..n]);
+                        }));
+                    }
+                    if let Ok(mut b) = buf.lock() {
+                        b.extend_from_slice(&chunk[..n]);
+                    }
+                }
+            }
+        }
+    })
+}
+
+async fn run_one(
+    cmd: &str,
+    timeout_ms: u64,
+    cwd: Option<&str>,
+    cancel: &AtomicBool,
+    call_id: &str,
+    tap: Option<ToolOutputTapRef>,
+) -> CmdResult {
     let started = std::time::Instant::now();
     let mut it = cmd.split_whitespace();
     let prog = it.next().unwrap_or("").to_string();
@@ -477,8 +536,31 @@ async fn run_one(cmd: &str, timeout_ms: u64, cwd: Option<&str>, cancel: &AtomicB
             };
         }
     };
-    let mut stdout = child.stdout.take();
-    let mut stderr = child.stderr.take();
+
+    // 关键：执行期间就并发排空管道，避免大输出写满 pipe 把子进程堵到超时。
+    let out_buf = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let err_buf = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let tap_arc = tap;
+    let readers = [
+        child.stdout.take().map(|r| {
+            spawn_output_reader(
+                r,
+                OutputStream::Stdout,
+                tap_arc.clone(),
+                call_id.to_string(),
+                out_buf.clone(),
+            )
+        }),
+        child.stderr.take().map(|r| {
+            spawn_output_reader(
+                r,
+                OutputStream::Stderr,
+                tap_arc.clone(),
+                call_id.to_string(),
+                err_buf.clone(),
+            )
+        }),
+    ];
 
     let mut exit: Option<i32> = None;
     let end: CmdEnd = loop {
@@ -502,17 +584,21 @@ async fn run_one(cmd: &str, timeout_ms: u64, cwd: Option<&str>, cancel: &AtomicB
         }
     };
 
-    // 尽力读已产生的输出（超时/取消也读得到部分输出）
-    let mut out = String::new();
-    if let Some(mut s) = stdout.take() {
-        let _ = s.read_to_string(&mut out).await;
-    }
-    if let Some(mut e) = stderr.take() {
-        let mut err = String::new();
-        let _ = e.read_to_string(&mut err).await;
-        if !err.trim().is_empty() {
-            out.push_str(&format!("[stderr] {err}"));
+    // 超时/取消也要读到已产生的部分；孙进程若继承管道，用 500ms 兜底不等死。
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(500), async {
+        for r in readers.into_iter().flatten() {
+            let _ = r.await;
         }
+    })
+    .await;
+
+    let out_guard = out_buf.lock().unwrap_or_else(|e| e.into_inner());
+    let mut out = String::from_utf8_lossy(&out_guard).into_owned();
+    drop(out_guard);
+    let err_guard = err_buf.lock().unwrap_or_else(|e| e.into_inner());
+    let err = String::from_utf8_lossy(&err_guard);
+    if !err.trim().is_empty() {
+        out.push_str(&format!("[stderr] {err}"));
     }
     if out.chars().count() > MAX_OUTPUT_CHARS {
         out = out.chars().take(MAX_OUTPUT_CHARS).collect();
@@ -556,6 +642,7 @@ pub fn shell_def() -> ToolDef {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tool_output::ToolOutputTap;
 
     fn call(args: serde_json::Value) -> ToolCall {
         ToolCall {
@@ -851,5 +938,94 @@ mod tests {
         assert_eq!(d.effect, EffectKind::Shell);
         assert!(!d.default_allowed, "shell 绝不能默认允许");
         assert!(d.parameters.get("anyOf").is_some(), "必须有真实必填校验");
+    }
+
+    #[derive(Clone, Default)]
+    struct FakeTap {
+        chunks: Arc<std::sync::atomic::AtomicUsize>,
+        seen: Arc<std::sync::Mutex<Vec<(OutputStream, String)>>>,
+    }
+
+    impl ToolOutputTap for FakeTap {
+        fn push(&self, call_id: &str, stream: OutputStream, chunk: &[u8]) {
+            assert_eq!(call_id, "call-1");
+            self.chunks.fetch_add(1, Ordering::Relaxed);
+            if let Ok(mut v) = self.seen.lock() {
+                if v.len() < 20 {
+                    v.push((stream, String::from_utf8_lossy(chunk).into_owned()));
+                }
+            }
+        }
+    }
+
+    fn tap_dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("bolloon-shell-tap-{name}"));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// 运行中就能收到 chunk（不需要等命令退出）
+    #[tokio::test]
+    async fn tap_receives_chunks_while_running() {
+        let dir = tap_dir("running");
+        let script = dir.join("script.sh");
+        std::fs::write(&script, "#!/bin/sh\necho START\nsleep 0.5\necho END\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let tap = FakeTap::default();
+        let exec = ShellExecutor::new()
+            .with_bypass(true)
+            .with_output_tap(Arc::new(tap.clone()));
+        let task = tokio::spawn(async move {
+            exec.execute(call(serde_json::json!({
+                "commands": [script.to_string_lossy()], "timeout_ms": 5000
+            })))
+            .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let mid = tap.chunks.load(Ordering::Relaxed);
+        assert!(mid > 0, "命令还在跑时就应该收到 chunk (got {mid})");
+        let r = task.await.unwrap();
+        assert!(r.ok, "{}", r.output);
+        assert!(r.output.contains("START") && r.output.contains("END"));
+        assert!(tap.chunks.load(Ordering::Relaxed) > mid);
+        let seen = tap.seen.lock().unwrap();
+        assert!(
+            seen.iter()
+                .any(|(s, t)| *s == OutputStream::Stdout && t.contains("START"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 1MB 输出不堵管道（旧实现退出后才读，会堵到超时）
+    #[tokio::test]
+    async fn large_output_does_not_deadlock() {
+        let dir = tap_dir("large");
+        let big = dir.join("big.txt");
+        let mut body = "x".repeat(1024 * 1024 - 7);
+        body.push_str("THE-END\n");
+        std::fs::write(&big, &body).unwrap();
+        let tap = FakeTap::default();
+        let started = std::time::Instant::now();
+        let r = ShellExecutor::new()
+            .with_bypass(true)
+            .with_output_tap(Arc::new(tap.clone()))
+            .execute(call(serde_json::json!({
+                "commands": [format!("cat {}", big.display())], "timeout_ms": 5000
+            })))
+            .await;
+        assert!(r.ok, "1MB 输出不该超时: {}", r.output);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(
+            tap.chunks.load(Ordering::Relaxed) > 1,
+            "大输出应产生多个 chunk"
+        );
+        // 最终输出仍受 MAX_OUTPUT_CHARS 截断，但不得丢掉"命令成功"语义
+        assert!(!r.output.contains("[超时"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

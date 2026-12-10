@@ -40,7 +40,9 @@
 //! 输入恒 1 行: 高度一变下面所有固定行就整体位移 (用户看到的是"打字时底栏在跳");
 //! 多行缓冲只画**光标所在行**, 上下各有几行用 `…N行` 如实标注 (不假装看得到)。
 
+use std::collections::VecDeque;
 use std::io::Write;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crate::completion::{
@@ -90,6 +92,78 @@ pub struct TurnStats {
     pub tools: u32,
 }
 
+/// shell 工具运行中输出 tail 上限（防长命令把内存吃光）
+const SHELL_TAIL_LINES: usize = 200;
+const SHELL_TAIL_BYTES: usize = 64 * 1024;
+
+/// 一次 shell 工具调用的运行中状态（Agent Port 的 CLI/TUI Adapter 共享）
+#[derive(Debug, Clone)]
+pub struct ShellLive {
+    pub call_id: String,
+    pub label: String,
+    pub started: Instant,
+    pub tail: VecDeque<String>,
+    pending: String,
+    pub done: bool,
+    pub ok: bool,
+}
+
+impl ShellLive {
+    pub fn new(call_id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            call_id: call_id.into(),
+            label: label.into(),
+            started: Instant::now(),
+            tail: VecDeque::new(),
+            pending: String::new(),
+            done: false,
+            ok: true,
+        }
+    }
+
+    /// 追加一个 chunk（可能是半行）；stdout/stderr 分别打前缀
+    pub fn push(&mut self, is_err: bool, chunk: &[u8]) {
+        self.pending.push_str(&String::from_utf8_lossy(chunk));
+        while let Some(pos) = self.pending.find('\n') {
+            let line: String = self.pending.drain(..=pos).collect();
+            let line = line.trim_end_matches('\n').to_string();
+            let prefix = if is_err { "[err] " } else { "[out] " };
+            self.tail.push_back(format!("{prefix}{line}"));
+        }
+        self.trim();
+    }
+
+    /// 命令结束：把不足一行的残余也收进 tail
+    pub fn finish(&mut self, ok: bool) {
+        if !self.pending.is_empty() {
+            let line = std::mem::take(&mut self.pending);
+            self.tail.push_back(format!("[out] {line}"));
+        }
+        self.done = true;
+        self.ok = ok;
+        self.trim();
+    }
+
+    fn trim(&mut self) {
+        let mut bytes: usize = self.tail.iter().map(|s| s.len() + 1).sum();
+        while self.tail.len() > SHELL_TAIL_LINES || bytes > SHELL_TAIL_BYTES {
+            if let Some(drop) = self.tail.pop_front() {
+                bytes = bytes.saturating_sub(drop.len() + 1);
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// 最近 max 行（保持时间顺序，旧的在前）
+    pub fn recent(&self, max: usize) -> Vec<String> {
+        self.tail.iter().rev().take(max).rev().cloned().collect()
+    }
+}
+
+/// 共享状态：Agent Adapter 写、Chrome 渲染读
+pub type ShellLiveRef = Arc<Mutex<Option<ShellLive>>>;
+
 /// 运行状态行三态
 #[derive(Debug, Clone)]
 pub enum Activity {
@@ -99,7 +173,11 @@ pub enum Activity {
     Thinking { started: Instant, chars: usize },
     /// 工具在跑: 动作 + 工具名 + 秒表 (工具是**阻塞**的, 必须自己有 tick 驱动动画, 否则整个底栏冻住)
     /// `failed` = 最近一次工具结果是否失败 (决定颜文字用「困惑」组)
-    Tool { name: String, started: Instant, failed: bool },
+    Tool {
+        name: String,
+        started: Instant,
+        failed: bool,
+    },
     /// 一次性提示 (中断/贴图/草稿/日志事件)
     Note(String),
 }
@@ -322,6 +400,12 @@ pub struct Chrome {
     /// 工具调用 / 思考过程分组折叠 (画在 status_line, 点击切换)
     pub fold_tools: crate::fold::FoldGroup,
     pub fold_thought: crate::fold::FoldGroup,
+    /// shell 运行中输出 tail (CLI 注入；无 tap 时为 None)
+    pub shell_live: ShellLiveRef,
+    /// 用户点仪表展开的浮层
+    pub shell_panel_open: bool,
+    /// 上一帧实际画出的浮层行数（换帧时用来擦残影）
+    drawn_panel_rows: usize,
 }
 
 impl Chrome {
@@ -347,6 +431,9 @@ impl Chrome {
             flow_top: None,
             fold_tools: crate::fold::FoldGroup::new("工具调用", 0, "", vec![]),
             fold_thought: crate::fold::FoldGroup::new("思考过程", 0, "", vec![]),
+            shell_live: Arc::new(Mutex::new(None)),
+            shell_panel_open: false,
+            drawn_panel_rows: 0,
         }
     }
 
@@ -458,6 +545,45 @@ impl Chrome {
         ]
     }
 
+    /// shell 仪表文案（无 shell 状态时为空）
+    pub fn shell_gauge_text(&self) -> String {
+        let g = self.shell_live.lock().unwrap_or_else(|e| e.into_inner());
+        match g.as_ref() {
+            None => String::new(),
+            Some(live) if live.done => "✓ 命令完成 · 点击看输出".to_string(),
+            Some(live) => format!(
+                "▶ 跑命令 {:.1}s · 点击看输出",
+                live.started.elapsed().as_secs_f64()
+            ),
+        }
+    }
+
+    /// 展开的 shell tail 浮层（状态栏上方，最多 8 行含表头）
+    pub fn shell_panel_lines(&self) -> Vec<String> {
+        if !self.shell_panel_open {
+            return vec![];
+        }
+        let g = self.shell_live.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(live) = g.as_ref() else {
+            return vec![];
+        };
+        let cells = self.cells();
+        let header = format!(
+            "── shell 输出 tail · {} ──",
+            truncate_safe(&live.label, cells)
+        );
+        let mut out = vec![pad_to_width(&header, cells)];
+        for line in live.recent(7) {
+            out.push(pad_to_width(&truncate_safe(&line, cells), cells));
+        }
+        out
+    }
+
+    /// 浮层展开时底栏整体上移的行数
+    fn chrome_top_for(&self, extra: usize) -> usize {
+        self.chrome_top().saturating_sub(extra)
+    }
+
     /// 运行状态行（输入框上方）: `── ⠋ Thinking · 3.2s · 42 字──────`
     ///
     /// 六点 spinner + 加载内容在这行 (输入框的正上方); 文本与填充横线**不留空格**。
@@ -486,9 +612,16 @@ impl Chrome {
             } else {
                 format!("{dot} {label}")
             };
+            let budget = cells.saturating_sub(3).max(4);
+            let gauge = self.shell_gauge_text();
+            let text = if !gauge.is_empty() && disp_width(&text) + 2 + disp_width(&gauge) <= budget
+            {
+                format!("{text}  {gauge}")
+            } else {
+                text
+            };
             let plain = crate::width::strip_ansi(&text);
             // 文本后直接接横线 (不留空格): `── ⠋ ... 42 字────`
-            let budget = cells.saturating_sub(3).max(4);
             let t = truncate_safe(&plain, budget);
             let fill = cells.saturating_sub(3 + disp_width(&t)).max(2);
             return format!(
@@ -619,22 +752,33 @@ impl Chrome {
     pub fn draw(&mut self) {
         self.refresh_size();
         let block = self.render_block();
-        let top = self.chrome_top();
+        let panel = self.shell_panel_lines();
+        let extra = panel.len();
+        let top = self.chrome_top_for(extra);
         let mut out = String::new();
         out.push_str(HIDE_CURSOR); // 光标由反显块表达, 免得硬件光标在别处闪
-        for (i, line) in block.iter().enumerate() {
+        // 上一帧浮层更高/位置变了: 先整行擦掉旧区域, 不留残影
+        if self.drawn && self.drawn_panel_rows > 0 {
+            let old_top = self.chrome_top_for(self.drawn_panel_rows);
+            for i in 0..self.drawn_panel_rows {
+                out.push_str(&format!("\x1b[{}H\x1b[2K", old_top + i));
+            }
+        }
+        for (i, line) in panel.iter().chain(block.iter()).enumerate() {
             out.push_str(&format!("\x1b[{}H\x1b[2K{}", top + i, line));
         }
         print!("{out}");
         let _ = std::io::stdout().flush();
         self.drawn = true;
         self.cursor_hidden = true;
+        self.drawn_panel_rows = extra;
     }
 
     /// 鼠标点击折叠栏: y 命中 status_line 行, x 决定切哪个组。
     /// 返回被切换组的行文本 (调用方据此打印展开详情); 未命中返回 None。
     pub fn fold_click(&mut self, x: u16, y: u16) -> Option<Vec<String>> {
-        let top = self.chrome_top();
+        let panel_rows = self.shell_panel_lines().len();
+        let top = self.chrome_top_for(panel_rows);
         if y as usize != top {
             return None;
         }
@@ -642,6 +786,19 @@ impl Chrome {
         let line = self.status_line();
         let plain = crate::width::strip_ansi(&line);
         let col = x as usize;
+        // shell 仪表命中优先: 点它展开/收起 tail 浮层
+        if let Some(p) = plain.find("点击看输出") {
+            let start_byte = plain[..p]
+                .rfind("▶ ")
+                .or_else(|| plain[..p].rfind("✓ "))
+                .unwrap_or(p);
+            let s = crate::width::disp_width(&plain[..start_byte]);
+            let e = s + crate::width::disp_width(&plain[start_byte..]);
+            if col >= s && col <= e {
+                self.shell_panel_open = !self.shell_panel_open;
+                return Some(vec![]);
+            }
+        }
         // 用显示列宽定位（中文占 2 列，byte 偏移 ≠ 列号）
         let tools_label = "工具调用";
         let thought_label = "思考过程";
@@ -653,7 +810,12 @@ impl Chrome {
             .map(|p| crate::width::disp_width(&plain[..p]));
         // 图标在标签前 4 列 ("[-] " 的显示宽)，整段标签前后各放宽 4 列
         let toggle_tools = tools_col
-            .map(|c| col + 4 >= c && thought_col.map(|tc| col < tc.saturating_sub(4)).unwrap_or(true))
+            .map(|c| {
+                col + 4 >= c
+                    && thought_col
+                        .map(|tc| col < tc.saturating_sub(4))
+                        .unwrap_or(true)
+            })
             .unwrap_or(false);
         let toggle_thought = thought_col.map(|c| col + 4 >= c).unwrap_or(false);
 
@@ -687,6 +849,12 @@ impl Chrome {
         if self.drawn {
             let top = self.chrome_top();
             let mut out = String::new();
+            if self.drawn_panel_rows > 0 {
+                let panel_top = self.chrome_top_for(self.drawn_panel_rows);
+                for i in 0..self.drawn_panel_rows {
+                    out.push_str(&format!("\x1b[{}H\x1b[2K", panel_top + i));
+                }
+            }
             for i in 0..RESERVED_LINES {
                 out.push_str(&format!("\x1b[{}H\x1b[2K", top + i));
             }
@@ -695,6 +863,7 @@ impl Chrome {
             let _ = std::io::stdout().flush();
             self.drawn = false;
             self.cursor_hidden = false;
+            self.drawn_panel_rows = 0;
         }
     }
 
@@ -1155,7 +1324,11 @@ mod tla_tui_checker {
 
     impl Model {
         fn init() -> Self {
-            Self { activity: 0, drawn: false, cursor_hidden: false }
+            Self {
+                activity: 0,
+                drawn: false,
+                cursor_hidden: false,
+            }
         }
 
         /// 修复前: reset_screen 不清 cursorHidden
@@ -1195,7 +1368,10 @@ mod tla_tui_checker {
         let mut m = Model::init();
         m.draw();
         m.reset_screen_buggy();
-        assert!(!m.drawn && m.cursor_hidden, "反例: 光标永久隐藏 (INV1 违反)");
+        assert!(
+            !m.drawn && m.cursor_hidden,
+            "反例: 光标永久隐藏 (INV1 违反)"
+        );
     }
 
     /// 复现 INV2 反例: Thinking → Note ⇒ 过程被吞
@@ -1218,7 +1394,8 @@ mod tla_tui_checker {
                 assert!(
                     m.drawn || !m.cursor_hidden,
                     "INV1 违反: drawn={} cursor_hidden={}",
-                    m.drawn, m.cursor_hidden
+                    m.drawn,
+                    m.cursor_hidden
                 );
                 let mut a = m.clone();
                 a.draw();
@@ -1261,7 +1438,14 @@ mod tests {
         let src: &dyn Fn(ComplKind, &str) -> Vec<ComplItem> = &|_kind, _q| Vec::new();
         let outcome = c.read_compose(&[], "", src);
         assert!(
-            matches!(&outcome, InputOutcome::Mouse(crate::select::Key::MousePress { x: 3, button: 0, .. })),
+            matches!(
+                &outcome,
+                InputOutcome::Mouse(crate::select::Key::MousePress {
+                    x: 3,
+                    button: 0,
+                    ..
+                })
+            ),
             "鼠标点击应透出: {outcome:?}"
         );
     }
@@ -1270,7 +1454,10 @@ mod tests {
     fn fold_bar_not_in_status_line() {
         let mut c = Chrome::new(30, 100);
         c.fold_tools = crate::fold::FoldGroup::new(
-            "工具调用", 2, "1s", vec!["读文件".into(), "跑命令".into()],
+            "工具调用",
+            2,
+            "1s",
+            vec!["读文件".into(), "跑命令".into()],
         );
         let plain = crate::width::strip_ansi(&c.status_line());
         assert!(!plain.contains("工具调用"), "折叠栏已移到历史区: {plain:?}");
@@ -1600,14 +1787,20 @@ mod tests {
             chars: 0,
         };
         let status = crate::width::strip_ansi(&c.render_block()[0]);
-        assert!(status.contains('⠋'), "六点 spinner 在输入框上方: {status:?}");
+        assert!(
+            status.contains('⠋'),
+            "六点 spinner 在输入框上方: {status:?}"
+        );
         assert!(status.contains("──"), "状态行保留起头线: {status:?}");
         assert!(status.contains("Thinking"), "{status}");
         assert!(status.contains("等待首字"), "还没吐字时如实说: {status}");
 
         let input = crate::width::strip_ansi(&c.render_block()[1]);
         assert!(input.starts_with("❯ "), "输入框保持纯输入: {input:?}");
-        assert!(!input.contains("Thinking"), "输入框不该有加载文案: {input:?}");
+        assert!(
+            !input.contains("Thinking"),
+            "输入框不该有加载文案: {input:?}"
+        );
 
         c.activity = Activity::Thinking {
             started: Instant::now(),
@@ -1641,13 +1834,26 @@ mod tests {
         // 颜文字调剂: 每 12 帧一次, Thinking 和 Tool 态都会出
         c.anim = 11;
         let status = crate::width::strip_ansi(&c.render_block()[0]);
-        assert!(status.contains('('), "Thinking 第 12 帧带颜文字调剂: {status:?}");
-        assert!(status.contains('⠴'), "颜文字帧 spinner 仍是六点(11%6=5): {status:?}");
+        assert!(
+            status.contains('('),
+            "Thinking 第 12 帧带颜文字调剂: {status:?}"
+        );
+        assert!(
+            status.contains('⠴'),
+            "颜文字帧 spinner 仍是六点(11%6=5): {status:?}"
+        );
         c.anim = 6;
         let status = crate::width::strip_ansi(&c.render_block()[0]);
-        assert!(!status.contains('('), "第 7 帧无颜文字(12 帧才一次): {status:?}");
+        assert!(
+            !status.contains('('),
+            "第 7 帧无颜文字(12 帧才一次): {status:?}"
+        );
 
-        c.activity = Activity::Tool { name: "git_commit".into(), started: Instant::now(), failed: false };
+        c.activity = Activity::Tool {
+            name: "git_commit".into(),
+            started: Instant::now(),
+            failed: false,
+        };
         c.anim = 11;
         let status = crate::width::strip_ansi(&c.render_block()[0]);
         assert!(status.contains('('), "Tool 态也会出颜文字调剂: {status:?}");
@@ -1664,7 +1870,10 @@ mod tests {
         };
         c.set_input("继续写");
         let input = crate::width::strip_ansi(&c.render_block()[1]);
-        assert!(input.starts_with("❯ 继续写"), "输入框纯输入, 草稿不丢: {input:?}");
+        assert!(
+            input.starts_with("❯ 继续写"),
+            "输入框纯输入, 草稿不丢: {input:?}"
+        );
         let status = crate::width::strip_ansi(&c.render_block()[0]);
         assert!(status.contains('⠋'), "spinner 在输入框上方: {status:?}");
         assert_eq!(c.render_block().len(), RESERVED_LINES);
@@ -1682,16 +1891,25 @@ mod tests {
         assert!(!c.cursor_hidden, "reset_screen 必须恢复光标可见");
 
         // INV2: 忙态 note 不吞 Thinking/Tool
-        c.activity = Activity::Thinking { started: Instant::now(), chars: 0 };
+        c.activity = Activity::Thinking {
+            started: Instant::now(),
+            chars: 0,
+        };
         c.note("提示");
-        assert!(matches!(c.activity, Activity::Thinking { .. }), "note 不得覆盖 Thinking");
+        assert!(
+            matches!(c.activity, Activity::Thinking { .. }),
+            "note 不得覆盖 Thinking"
+        );
         c.activity = Activity::Tool {
             name: "terminal".into(),
             started: Instant::now(),
             failed: false,
         };
         c.note("另一提示");
-        assert!(matches!(c.activity, Activity::Tool { .. }), "note 不得覆盖 Tool");
+        assert!(
+            matches!(c.activity, Activity::Tool { .. }),
+            "note 不得覆盖 Tool"
+        );
     }
 
     /// 状态行颜文字按情绪分组: 编译→努力, 读文件→专注, 失败→困惑
@@ -1747,7 +1965,10 @@ mod tests {
         };
         let status = crate::width::strip_ansi(&c.render_block()[0]);
         assert!(status.contains('⠋'), "{status:?}");
-        assert!(status.contains("管后台进程/服务"), "工具动作要保留: {status:?}");
+        assert!(
+            status.contains("管后台进程/服务"),
+            "工具动作要保留: {status:?}"
+        );
         assert!(status.contains("process"), "工具名要保留: {status:?}");
         let input = crate::width::strip_ansi(&c.render_block()[1]);
         assert!(input.starts_with("❯ "), "输入框保持纯输入: {input:?}");
@@ -1793,5 +2014,51 @@ mod tests {
         let line = crate::width::strip_ansi(&c.render_block()[1]);
         assert!(line.contains("第二行"), "光标所在行可见: {line}");
         assert!(line.contains("…1行"), "上面还有 1 行要标: {line}");
+    }
+
+    #[test]
+    fn shell_live_buffers_partial_lines_and_finish() {
+        let mut l = ShellLive::new("c1", "echo hi");
+        l.push(false, b"line1\npar");
+        l.push(false, b"tial\n");
+        l.push(true, b"warn\n");
+        assert_eq!(
+            l.recent(10),
+            vec!["[out] line1", "[out] partial", "[err] warn"]
+        );
+        l.push(false, b"tail");
+        l.finish(true);
+        assert!(l.done && l.ok);
+        assert!(l.recent(10).last().unwrap().contains("tail"));
+    }
+
+    #[test]
+    fn shell_gauge_click_toggles_tail_panel() {
+        let mut c = Chrome::new(30, 100);
+        let live = Arc::new(Mutex::new(Some(ShellLive::new("c1", "run shell"))));
+        live.lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .push(false, b"hello\n");
+        c.shell_live = live;
+        c.activity = Activity::Tool {
+            name: "shell".into(),
+            started: Instant::now(),
+            failed: false,
+        };
+        let plain = crate::width::strip_ansi(&c.status_line());
+        assert!(plain.contains("跑命令") && plain.contains("点击看输出"));
+        let pos = plain.find("点击看输出").unwrap();
+        let x = crate::width::disp_width(&plain[..pos]) as u16 + 2;
+        let y = c.chrome_top() as u16;
+        assert_eq!(c.fold_click(x, y), Some(vec![]));
+        assert!(c.shell_panel_open);
+        let panel = c.shell_panel_lines();
+        assert!(panel.len() >= 2 && panel.len() <= 8);
+        assert!(panel.iter().any(|l| l.contains("[out] hello")));
+        let y2 = c.chrome_top_for(c.shell_panel_lines().len()) as u16;
+        assert!(c.fold_click(x, y2).is_some());
+        assert!(!c.shell_panel_open);
     }
 }

@@ -26,6 +26,19 @@ mod learning;
 mod pty_daemon;
 mod slash;
 
+/// SGR 鼠标上报守卫: TUI 退出时务必关掉, 否则终端残留鼠标模式
+struct MouseGuard(bool);
+
+impl Drop for MouseGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            use std::io::Write;
+            print!("\x1b[?1000l\x1b[?1006l");
+            let _ = std::io::stdout().flush();
+        }
+    }
+}
+
 #[derive(Parser)]
 #[command(
     name = "bolloon",
@@ -2262,6 +2275,12 @@ async fn run_chat(channel: &str, resume: Option<&str>) -> anyhow::Result<()> {
 
     // 只有真终端才用 chrome; 非 TTY 走纯 println (免得往管道里灌 ANSI)
     let full = tui::select::tui_capable();
+    let _mouse_guard = MouseGuard(full);
+    if full {
+        use std::io::Write;
+        print!("\x1b[?1000h\x1b[?1006h");
+        let _ = std::io::stdout().flush();
+    }
     let session_started = std::time::Instant::now();
     let mut chrome = tui::Chrome::new(tui::width::term_height(), tui::width::term_width());
     chrome.status.session_started = Some(session_started);
@@ -2401,8 +2420,10 @@ async fn run_chat(channel: &str, resume: Option<&str>) -> anyhow::Result<()> {
                 tui::InputOutcome::Mouse(key) => {
                     if let tui::select::Key::MousePress { x, y, button: 0 } = key {
                         if let Some(lines) = chrome.fold_click(x, y) {
-                            // 展开时把详情打到历史区; 收起时只留状态行的计数
-                            if chrome.fold_tools.expanded() || chrome.fold_thought.expanded() {
+                            // 仪表切换返回空 vec (浮层在底栏自绘); 折叠面板才打历史区
+                            if !lines.is_empty()
+                                && (chrome.fold_tools.expanded() || chrome.fold_thought.expanded())
+                            {
                                 emit(&mut chrome, full, &lines);
                             }
                             if full {
@@ -2894,6 +2915,30 @@ struct ToolFact {
     evidence: Option<serde_json::Value>,
 }
 
+/// Agent ToolOutputTap 的 CLI/TUI 适配器: chunk → Chrome 的共享 tail。
+/// 只追加观察数据，绝不改工具执行；锁失败/无活动 shell 一律静默丢弃。
+struct CliOutputTap {
+    live: tui::ShellLiveRef,
+}
+
+impl bolloon_agent::tool_output::ToolOutputTap for CliOutputTap {
+    fn push(&self, call_id: &str, stream: bolloon_agent::tool_output::OutputStream, chunk: &[u8]) {
+        let Ok(mut guard) = self.live.lock() else {
+            return;
+        };
+        let Some(live) = guard.as_mut() else {
+            return;
+        };
+        if live.call_id != call_id {
+            return;
+        }
+        live.push(
+            stream == bolloon_agent::tool_output::OutputStream::Stderr,
+            chunk,
+        );
+    }
+}
+
 /// CLI 侧的循环观察者: 工具行 / diff 节选 / 状态栏计数。
 /// **只读**循环事实 —— 不在这里改执行语义, 权限判定仍在 Harness.
 struct CliObserver<'a> {
@@ -2940,6 +2985,22 @@ impl<'a> bolloon_agent::kernel_loop::LoopObserver for CliObserver<'a> {
             started: std::time::Instant::now(),
             failed: false,
         };
+        if call.name == "shell" {
+            let label = call
+                .arguments
+                .get("commands")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first())
+                .and_then(|v| v.as_str())
+                .or_else(|| call.arguments.get("command").and_then(|v| v.as_str()))
+                .unwrap_or("shell")
+                .chars()
+                .take(60)
+                .collect::<String>();
+            if let Ok(mut g) = ui.chrome.shell_live.lock() {
+                *g = Some(tui::ShellLive::new(call.id.clone(), label));
+            }
+        }
         ui.chrome.draw();
     }
 
@@ -2985,6 +3046,15 @@ impl<'a> bolloon_agent::kernel_loop::LoopObserver for CliObserver<'a> {
         });
         // 工具结束: 加载行回到思考态 (秒表沿用本回合起点, 字数不倒退)
         let mut ui = self.ui.lock().await;
+        if call.name == "shell" {
+            if let Ok(mut g) = ui.chrome.shell_live.lock() {
+                if let Some(live) = g.as_mut() {
+                    if live.call_id == call.id {
+                        live.finish(ok);
+                    }
+                }
+            }
+        }
         if !ok {
             // 失败结果 → 状态行颜文字切到「困惑」组 (保留工具名/动作)
             if let tui::Activity::Tool { failed, .. } = &mut ui.chrome.activity {
@@ -3138,8 +3208,13 @@ async fn send_one(
     let mail_svc = bolloon_agent::mail::build_service(&bolloon_agent::home::BolloonHome::resolve())
         .ok()
         .map(std::sync::Arc::new);
-    let mut exec =
-        bolloon_agent::builtin_tools::BuiltinExecutor::new(cancel.clone(), bypass, script_run);
+    let shell_live = chrome.shell_live.clone();
+    let mut exec = bolloon_agent::builtin_tools::BuiltinExecutor::new_with_output_tap(
+        cancel.clone(),
+        bypass,
+        script_run,
+        Some(std::sync::Arc::new(CliOutputTap { live: shell_live })),
+    );
     if let Some(svc) = mail_svc {
         exec = exec.with_mail(svc);
     }
@@ -3645,7 +3720,10 @@ fn build_dashboard(sess: &chat_command::ChatSession) -> tui::DashboardData {
             .collect(),
         mcp,
         skills,
-        update_status: "⚙ 本地构建".into(),
+        update_status: startup_update_status(
+            env!("CARGO_PKG_VERSION"),
+            github_latest_version_short(),
+        ),
     }
 }
 
@@ -4207,14 +4285,16 @@ struct ReleasePlan {
 }
 
 /// 拉取最新 release JSON，返回 (去 v 的 tag, 原始响应)
-fn fetch_release_json() -> Result<(String, serde_json::Value), String> {
+fn fetch_release_json_timeout(
+    timeout: std::time::Duration,
+) -> Result<(String, serde_json::Value), String> {
     // BOLLOON_UPDATE_API_BASE 仅用于测试/自建 release 镜像; 默认是 GitHub 官方 API
     let url = std::env::var("BOLLOON_UPDATE_API_BASE")
         .unwrap_or_else(|_| format!("https://api.github.com/repos/{UPDATE_REPO}/releases/latest"));
     let j: serde_json::Value = ureq::get(&url)
         .set("User-Agent", "bolloon-cli")
         .set("Accept", "application/vnd.github+json")
-        .timeout(std::time::Duration::from_secs(15))
+        .timeout(timeout)
         .call()
         .map_err(|e| format!("GitHub API 请求失败: {e}"))?
         .into_json()
@@ -4225,6 +4305,23 @@ fn fetch_release_json() -> Result<(String, serde_json::Value), String> {
         .trim_start_matches('v')
         .to_string();
     Ok((tag, j))
+}
+
+fn fetch_release_json() -> Result<(String, serde_json::Value), String> {
+    fetch_release_json_timeout(std::time::Duration::from_secs(15))
+}
+
+/// 启动 Dashboard 用: 最多 3s, 不拖慢进入会话
+fn github_latest_version_short() -> Result<String, String> {
+    fetch_release_json_timeout(std::time::Duration::from_secs(3)).map(|(tag, _)| tag)
+}
+
+/// 启动更新提示文案 (纯函数: 有新版本才提示, 无网络/已最新静默)
+fn startup_update_status(local: &str, latest: Result<String, String>) -> String {
+    match latest {
+        Ok(v) if version_newer(&v, local) => format!("⬆ v{v} 可更新 · /update"),
+        _ => "⚙ 本地构建".to_string(),
+    }
 }
 
 /// 从已拉取的 release JSON 构造本平台更新计划
@@ -4772,6 +4869,40 @@ fn run_update(action: UpdateAction) -> anyhow::Result<()> {
 #[cfg(test)]
 mod update_tests {
     use super::*;
+    use bolloon_agent::tool_output::ToolOutputTap;
+
+    #[test]
+    fn cli_tap_writes_only_matching_shell_tail() {
+        let live: tui::ShellLiveRef = std::sync::Arc::new(std::sync::Mutex::new(None));
+        *live.lock().unwrap() = Some(tui::ShellLive::new("c1", "cmd"));
+        let tap = CliOutputTap { live: live.clone() };
+        tap.push(
+            "c1",
+            bolloon_agent::tool_output::OutputStream::Stdout,
+            b"hi\n",
+        );
+        tap.push(
+            "another-call",
+            bolloon_agent::tool_output::OutputStream::Stderr,
+            b"IGNORED\n",
+        );
+        let g = live.lock().unwrap();
+        assert_eq!(g.as_ref().unwrap().recent(10), vec!["[out] hi"]);
+    }
+
+    #[test]
+    fn startup_tip_only_when_newer() {
+        let newest = startup_update_status("0.7.13", Ok("0.8.0".into()));
+        assert!(newest.contains("v0.8.0") && newest.contains("/update"));
+        assert_eq!(
+            startup_update_status("0.7.13", Ok("0.7.13".into())),
+            "⚙ 本地构建"
+        );
+        assert_eq!(
+            startup_update_status("0.7.13", Err("offline".into())),
+            "⚙ 本地构建"
+        );
+    }
 
     #[test]
     fn env_detection_app_vs_cli() {
