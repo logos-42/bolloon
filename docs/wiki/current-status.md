@@ -59,6 +59,19 @@ tags: [status, rust-workspace, app-0.7.8, release-gate, world-cards, contributio
 - **补 SMTP 密码写入入口**：密码不进 `accounts.json`，存系统凭据后端（键 `mail:<email>`，macOS 钥匙串 / Windows DPAPI / Linux Secret Service）。新增 CLI `/mail password <邮箱> [密码]`（省略密码从 stdin 读一行，不进 shell history）与 Web `POST /api/mail/password`（纳入 `FULL_ACCESS_GATED_PREFIXES` 总闸）。账号元数据仍走 `mail/accounts.json`。护栏不变：单收件人、禁含密码/OTP/私钥/卡号类正文、`check_send_guard` 硬拒。
 - **验证**：`builtin_tools` 新增接线测试（注入后 `mail_accounts` 已接线并返回配置账号）通过；`mail` 模块 41、`builtin_tools` 15 全过；CLI/Web 编译通过。
 
+## 2026-12-23 新增能力（bot gateway）
+
+- 独立 Rust crate `rust/crates/bolloon-gateway`（bin `bolloon-gateway`）：Telegram Bot API 长轮训 →
+  每个 chat 一个串行 worker → 本地 `/api/chat` → 按上限分条回复；`/start /help /new /stop /status /id`。
+- `state.json` 持久化 offset/seen/会话映射/投递账本（pending→attempting→delivered|failed；崩溃时
+  attempting 回 pending 重发，at-least-once，可能重复）。token 只取环境变量/0600 文件，支持 allowlist
+  （空=允许所有，启动告警）。
+- 验证：`cargo test -p bolloon-gateway` 9/9（单测 + mock Bot API/mock `/api/chat` 的 e2e：分条、
+  /status、账本 delivered）、`cargo clippy --all-targets` 0 warning、release build 成功（rustc 1.100.1）。
+  真实 Telegram Bot API 凭据未验证。
+- 边界：仅纯文本、长轮训、不支持媒体/流式；agent 权限/预算仍走本机 Harness；allowlist 为空时
+  任何人可找到机器人后发消息。
+
 ## 当前已知边界（2026-11-08 复核）
 
 1. **链上**：ETH 只登记用户提供的 `tx_hash`，本机不代签；IPFS 锚定需本机 Kubo 或真实 CID；orbitdb / 跨机共识层未接。

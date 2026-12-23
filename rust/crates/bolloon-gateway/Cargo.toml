@@ -1,0 +1,28 @@
+[package]
+name = "bolloon-gateway"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Bolloon bot gateway — 把 Telegram 等外部 bot 消息接进本地 bolloon agent"
+
+[dependencies]
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+reqwest = { workspace = true }
+toml = "1"
+uuid = { workspace = true, features = ["v4", "serde"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
+axum = { workspace = true, features = ["json"] }
+reqwest = { workspace = true, features = ["json"] }
+tempfile = "3"
+
+[[bin]]
+name = "bolloon-gateway"
+path = "src/main.rs"
