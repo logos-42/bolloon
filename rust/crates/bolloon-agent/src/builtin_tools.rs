@@ -240,6 +240,20 @@ impl BuiltinExecutor {
         bypass: bool,
         script_run: crate::scratch::ScriptRunPort,
     ) -> Self {
+        Self::new_with_output_tap(cancel, bypass, script_run, None)
+    }
+
+    /// 同 `new`，额外注入 shell 输出观察端口（Agent Port；不注入则行为不变）
+    pub fn new_with_output_tap(
+        cancel: Arc<AtomicBool>,
+        bypass: bool,
+        script_run: crate::scratch::ScriptRunPort,
+        tap: Option<crate::tool_output::ToolOutputTapRef>,
+    ) -> Self {
+        let mut shell = ShellExecutor::with_mode(cancel, bypass);
+        if let Some(tap) = tap {
+            shell = shell.with_output_tap(tap);
+        }
         Self {
             read_file: Arc::new(ReadFileExecutor),
             file: Arc::new(crate::file_tools::FileExecutor),
@@ -248,7 +262,7 @@ impl BuiltinExecutor {
             net: Arc::new(crate::net_tools::NetExecutor),
             domain: Arc::new(crate::domain_tools::DomainExecutor),
             updater: Arc::new(crate::updater_tools::UpdaterExecutor),
-            shell: Arc::new(ShellExecutor::with_mode(cancel, bypass)),
+            shell: Arc::new(shell),
             scratch: Arc::new(crate::scratch_tools::ScratchExecutor::new(
                 script_run.clone(),
             )),

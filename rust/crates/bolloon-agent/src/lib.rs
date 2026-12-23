@@ -75,6 +75,7 @@ pub mod terminal;
 pub(crate) mod test_env;
 pub mod todo;
 pub mod tool_contract;
+pub mod tool_output;
 pub mod updater;
 pub mod updater_tools;
 pub mod upgrade;

@@ -164,7 +164,10 @@ pub mod term_compat {
     }
 }
 
-pub use app::{Activity, Chrome, ComplSource, InputOutcome, RESERVED_LINES, StatusBar, TurnStats};
+pub use app::{
+    Activity, Chrome, ComplSource, InputOutcome, RESERVED_LINES, ShellLive, ShellLiveRef,
+    StatusBar, TurnStats,
+};
 pub use brand::{DashboardData, print_banner, render_startup_dashboard};
 pub use completion::{ComplItem, ComplKind};
 pub use history::{append_input_history, load_input_history};
