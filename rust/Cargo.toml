@@ -12,6 +12,7 @@ members = [
     "crates/bolloon-web",
     "crates/bolloon-cli",
     "crates/bolloon-tui",
+    "crates/bolloon-gateway",
 ]
 
 [workspace.package]

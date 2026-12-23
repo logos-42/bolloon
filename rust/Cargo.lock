@@ -926,6 +926,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "bolloon-gateway"
+version = "0.7.13"
+dependencies = [
+ "anyhow",
+ "axum",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-subscriber 0.3.23",
+ "uuid",
+]
+
+[[package]]
 name = "bolloon-harness"
 version = "0.7.13"
 dependencies = [
