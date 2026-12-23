@@ -69,8 +69,14 @@ tags: [status, rust-workspace, app-0.7.8, release-gate, world-cards, contributio
 - 验证：`cargo test -p bolloon-gateway` 9/9（单测 + mock Bot API/mock `/api/chat` 的 e2e：分条、
   /status、账本 delivered）、`cargo clippy --all-targets` 0 warning、release build 成功（rustc 1.100.1）。
   真实 Telegram Bot API 凭据未验证。
-- 边界：仅纯文本、长轮训、不支持媒体/流式；agent 权限/预算仍走本机 Harness；allowlist 为空时
-  任何人可找到机器人后发消息。
+- 2026-12-23 扩容：QQ（WebSocket 网关 + REST 发送，token/appid+client_secret 自动获取、Resume/重连）
+  与微信（iLink 长轮训、context_token、sync_buf 仅整批成功后推进、去重/授权/拒绝）接入同一
+  `Platform` 接口 + dispatcher/ledger；`platform_from_config` 工厂按配置启用。**验证**：`cargo test
+  -p bolloon-gateway` 46 单测（QQ 20 / 微信 18 / 基础 8）+ 1 e2e，clippy 0 warning，release 构建成功；
+  QQ/微信分别用本地 mock WS/iLink 冒烟（Identify/Resume、群/私聊路径、context_token/cursor/去重/拒绝）。
+  真实三平台凭据与线上协议未验证；QQ wss 需 rustls 特性（已配）。
+- 边界：仅纯文本、长轮训/WebSocket、不支持媒体/流式；agent 权限/预算仍走本机 Harness；allowlist 为空时
+  任何人可找到机器人后发消息；xchat 因 E2E 加密/XDK 与账号配对未实现（文档记为下一步）。
 
 ## 当前已知边界（2026-11-08 复核）
 

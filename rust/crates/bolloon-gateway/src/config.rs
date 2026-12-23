@@ -44,10 +44,34 @@ fn default_typing_interval() -> u64 {
     4
 }
 
+fn default_qq_token_env() -> String {
+    "QQ_BOT_TOKEN".to_string()
+}
+
+fn default_qq_api() -> String {
+    "https://api.sgroup.qq.com".to_string()
+}
+
+fn default_qq_gateway() -> String {
+    "wss://api.sgroup.qq.com/gateway".to_string()
+}
+
+fn default_weixin_token_env() -> String {
+    "WEIXIN_TOKEN".to_string()
+}
+
+fn default_weixin_base() -> String {
+    "https://ilinkai.weixin.qq.com".to_string()
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct Config {
     #[serde(default)]
     pub telegram: TelegramConfig,
+    #[serde(default)]
+    pub qq: QqConfig,
+    #[serde(default)]
+    pub weixin: WeixinConfig,
     #[serde(default)]
     pub local: LocalConfig,
     #[serde(default)]
@@ -88,6 +112,85 @@ impl Default for TelegramConfig {
             allowed_user_ids: Vec::new(),
         }
     }
+}
+
+/// QQ 机器人（WebSocket 网关 + REST 发送）。token 为 app access token。
+#[derive(Debug, Clone, Deserialize)]
+pub struct QqConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_qq_token_env")]
+    pub token_env: String,
+    #[serde(default)]
+    pub token: Option<String>,
+    #[serde(default)]
+    pub app_id: String,
+    #[serde(default)]
+    pub client_secret: String,
+    #[serde(default = "default_qq_api")]
+    pub api_base_url: String,
+    #[serde(default = "default_qq_gateway")]
+    pub gateway_url: String,
+    #[serde(default)]
+    pub allowed_chat_ids: Vec<String>,
+    #[serde(default)]
+    pub allowed_user_ids: Vec<String>,
+}
+
+impl Default for QqConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            token_env: default_qq_token_env(),
+            token: None,
+            app_id: String::new(),
+            client_secret: String::new(),
+            api_base_url: default_qq_api(),
+            gateway_url: default_qq_gateway(),
+            allowed_chat_ids: Vec::new(),
+            allowed_user_ids: Vec::new(),
+        }
+    }
+}
+
+/// 微信（iLink 长轮训）。token 登录后取得；sync_buf 存在 state.json 里。
+#[derive(Debug, Clone, Deserialize)]
+pub struct WeixinConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_weixin_token_env")]
+    pub token_env: String,
+    #[serde(default)]
+    pub token: Option<String>,
+    #[serde(default)]
+    pub account_id: String,
+    #[serde(default = "default_weixin_base")]
+    pub base_url: String,
+    #[serde(default)]
+    pub allowed_chat_ids: Vec<String>,
+    #[serde(default)]
+    pub allowed_user_ids: Vec<String>,
+    #[serde(default = "default_weixin_poll_ms")]
+    pub poll_timeout_ms: u64,
+}
+
+impl Default for WeixinConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            token_env: default_weixin_token_env(),
+            token: None,
+            account_id: String::new(),
+            base_url: default_weixin_base(),
+            allowed_chat_ids: Vec::new(),
+            allowed_user_ids: Vec::new(),
+            poll_timeout_ms: 30_000,
+        }
+    }
+}
+
+fn default_weixin_poll_ms() -> u64 {
+    30_000
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -236,6 +339,24 @@ poll_timeout_secs = 30
 # 允许的 chat / user id，非空即白名单
 # allowed_chat_ids = [123456789]
 # allowed_user_ids = [123456789]
+
+# QQ 机器人（WebSocket 网关 + REST 发送）。token 可直接是 app access token，
+# 也可留空用 app_id/client_secret 自动获取（有效期 ~2h，代码会缓存）。
+# [qq]
+# enabled = true
+# token_env = "QQ_BOT_TOKEN"
+# app_id = "1234567890"
+# client_secret = "xxx"
+# allowed_chat_ids = ["GROUP_OPENID"]   # 群 openid（留空=允许）
+# allowed_user_ids = ["USER_OPENID"]    # 用户 openid（留空=允许）
+
+# 微信（iLink 长轮训）。token 为登录后取得；sync_buf 保存在 state.json。
+# [weixin]
+# enabled = true
+# token_env = "WEIXIN_TOKEN"
+# account_id = ""                       # 机器人自身 user id（用于判断群/私聊，可空）
+# allowed_chat_ids = ["room_or_user_id"]
+# allowed_user_ids = ["from_user_id"]
 
 [local]
 api_url = "http://127.0.0.1:54188"

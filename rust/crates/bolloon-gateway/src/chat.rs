@@ -45,7 +45,7 @@ pub const WELCOME: &str = "你好！我是 bolloon 机器人。\n\n发普通消�
 
 pub const HELP: &str = "可用命令：\n/start 开始 · /help 帮助 · /new 新建会话（清空当前上下文）\n/stop 停止正在回答的消息 · /status 网关/agent 状态 · /id 查看 chat/user id\n\n其他消息都会发给 bolloon 本机 agent。付费/工具类操作仍受你本机的权限与额度限制。";
 
-pub fn id_text(chat_id: i64, user_id: Option<i64>) -> String {
+pub fn id_text(chat_id: &str, user_id: Option<&str>) -> String {
     match user_id {
         Some(u) => format!("chat_id: {chat_id}\nuser_id: {u}"),
         None => format!("chat_id: {chat_id}\nuser_id: (匿名/群消息无 sender)"),

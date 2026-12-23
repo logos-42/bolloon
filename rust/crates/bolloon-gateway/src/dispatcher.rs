@@ -1,10 +1,12 @@
-//! 网关核心：把 Telegram 更新翻译成 agent turn，并负责出站投递。
+//! 网关核心：把平台事件翻译成 agent turn，并负责出站投递。
 //!
 //! 架构要点（对齐 Hermes gateway 的拆分）：
-//! - adapter 只做「平台协议 → 内部事件」与「内部回复 → 平台发送」
+//! - adapter 只做「平台协议 → Inbound」与「回复 → 平台发送」（MessageSender）
 //! - 每个 chat 一个 worker，单 chat 内串行（避免同会话并发打架）
 //! - 出站走 delivery ledger（pending/attempting/delivered/failed，落盘）
 //! - agent 执行走本地 /api/chat（复用权限/预算/模型路由，不复制业务逻辑）
+//!
+//! 授权/allowlist 由各平台 runner 负责（配置不同），dispatcher 不感知平台白名单。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,15 +21,9 @@ use tokio::time::{MissedTickBehavior, interval};
 use crate::chat::{Command, HELP, WELCOME, id_text, parse_command};
 use crate::config::Config;
 use crate::engine::Engine;
+use crate::protocol::{Inbound, MessageSender, chat_key, default_session};
 use crate::state::{AppState, Delivery, DeliveryState};
-use crate::telegram::{Chat, Message, TelegramApi, User};
 use crate::text::{split_reply, truncate};
-
-#[derive(Debug, Clone)]
-pub struct Inbound {
-    pub update_id: i64,
-    pub message: Message,
-}
 
 #[derive(Clone)]
 pub struct Dispatcher {
@@ -35,7 +31,7 @@ pub struct Dispatcher {
 }
 
 struct Inner {
-    telegram: TelegramApi,
+    sender: Arc<dyn MessageSender>,
     engine: Engine,
     config: Config,
     state: Arc<AppState>,
@@ -45,14 +41,14 @@ struct Inner {
 
 impl Dispatcher {
     pub fn new(
-        telegram: TelegramApi,
+        sender: Arc<dyn MessageSender>,
         engine: Engine,
         config: Config,
         state: Arc<AppState>,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
-                telegram,
+                sender,
                 engine,
                 config,
                 state,
@@ -63,7 +59,12 @@ impl Dispatcher {
     }
 
     pub async fn dispatch(&self, inbound: Inbound) -> Result<()> {
-        let key = chat_key(&inbound.message.chat, inbound.message.from.as_ref());
+        let key = chat_key(
+            &inbound.platform,
+            inbound.chat_type,
+            &inbound.chat_id,
+            &inbound.user_id,
+        );
         // 队列卡住就重建 worker（上限 1 次重建，避免死循环）
         for _ in 0..2 {
             let mut txs = self.inner.txs.lock().await;
@@ -99,39 +100,28 @@ impl Dispatcher {
     }
 
     async fn handle(&self, inbound: Inbound) -> Result<()> {
-        let msg = &inbound.message;
-        let chat = &msg.chat;
-        let user = msg.from.as_ref();
-
-        if !self.authorized(chat, user) {
-            tracing::warn!(chat_id = chat.id, "拒绝未授权用户");
-            self.send_text(
-                chat.id,
-                msg.message_id,
-                "抱歉，你的账号未被这个机器人允许使用。",
-            )
-            .await?;
-            return Ok(());
-        }
-
-        let text = msg.text.clone().unwrap_or_default();
+        let text = inbound.text.clone();
         if text.trim().is_empty() {
-            // 暂不支持图片/文件/贴纸：静默忽略（避免刷屏）
             tracing::debug!(
-                chat_id = chat.id,
-                message_id = msg.message_id,
-                "非文本消息忽略"
+                platform = %inbound.platform,
+                chat_id = %inbound.chat_id,
+                "非/空文本消息忽略"
             );
             return Ok(());
         }
 
-        let key = chat_key(chat, user);
+        let key = chat_key(
+            &inbound.platform,
+            inbound.chat_type,
+            &inbound.chat_id,
+            &inbound.user_id,
+        );
         let session = self
             .inner
             .state
             .session_for(&key)
             .await
-            .unwrap_or_else(|| format!("tg-{key}"));
+            .unwrap_or_else(|| default_session(&inbound.platform, &key));
 
         let cmd = parse_command(&text);
         let mut is_agent_turn = true;
@@ -139,27 +129,26 @@ impl Dispatcher {
         match cmd {
             Some(Command::Start) => {
                 is_agent_turn = false;
-                self.send_text(chat.id, msg.message_id, WELCOME).await?;
+                self.send_text(&inbound, WELCOME).await?;
             }
             Some(Command::Help) => {
                 is_agent_turn = false;
-                self.send_text(chat.id, msg.message_id, HELP).await?;
+                self.send_text(&inbound, HELP).await?;
             }
             Some(Command::Id) => {
                 is_agent_turn = false;
-                let text = id_text(chat.id, user.map(|u| u.id));
-                self.send_text(chat.id, msg.message_id, &text).await?;
+                let text = id_text(&inbound.chat_id, Some(inbound.user_id.as_str()));
+                self.send_text(&inbound, &text).await?;
             }
             Some(Command::New) => {
                 is_agent_turn = false;
-                let session_id = format!("tg-{}", uuid::Uuid::new_v4());
+                let session_id = format!("{}-{}", inbound.platform, uuid::Uuid::new_v4());
                 self.inner
                     .state
                     .set_session(&key, session_id.clone())
                     .await?;
                 self.send_text(
-                    chat.id,
-                    msg.message_id,
+                    &inbound,
                     &format!("已新建会话（{session_id}），旧上下文不再沿用。"),
                 )
                 .await?;
@@ -172,12 +161,12 @@ impl Dispatcher {
                 } else {
                     "当前没有正在运行的回答。"
                 };
-                self.send_text(chat.id, msg.message_id, text).await?;
+                self.send_text(&inbound, text).await?;
             }
             Some(Command::Status) => {
                 is_agent_turn = false;
                 let text = self.status_text().await?;
-                self.send_text(chat.id, msg.message_id, &text).await?;
+                self.send_text(&inbound, &text).await?;
             }
             Some(Command::Other(_)) => {
                 // 未识别命令：交给 agent 处理
@@ -186,63 +175,41 @@ impl Dispatcher {
         }
 
         if is_agent_turn {
-            self.agent_turn(&session, &text, chat.id, msg.message_id)
-                .await?;
+            self.agent_turn(&inbound, &session).await?;
         }
         Ok(())
     }
 
-    fn authorized(&self, chat: &Chat, user: Option<&User>) -> bool {
-        let chats = &self.inner.config.telegram.allowed_chat_ids;
-        let users = &self.inner.config.telegram.allowed_user_ids;
-        if chats.is_empty() && users.is_empty() {
-            return true;
-        }
-        let chat_ok = chats.is_empty() || chats.contains(&chat.id);
-        let user_ok = users.is_empty() || user.map(|u| users.contains(&u.id)).unwrap_or(false);
-        chat_ok && user_ok
-    }
-
-    async fn agent_turn(
-        &self,
-        session: &str,
-        text: &str,
-        chat_id: i64,
-        reply_to: i64,
-    ) -> Result<()> {
+    async fn agent_turn(&self, inbound: &Inbound, session: &str) -> Result<()> {
         let typing = TypingGuard::start(
-            self.inner.telegram.clone(),
-            chat_id,
+            self.inner.sender.clone(),
+            &inbound.platform,
+            &inbound.chat_id,
             self.inner.config.gateway.typing_interval_secs.max(1),
         )
         .await;
 
-        let result = self.inner.engine.reply(session, text, None).await;
+        let result = self.inner.engine.reply(session, &inbound.text, None).await;
         typing.stop().await;
 
         match result {
-            Ok(reply) if !reply.trim().is_empty() => {
-                self.send_reply(chat_id, reply_to, &reply).await
-            }
-            Ok(_) => {
-                self.send_text(chat_id, reply_to, "（模型没有返回内容）")
-                    .await
-            }
+            Ok(reply) if !reply.trim().is_empty() => self.send_reply(inbound, &reply).await,
+            Ok(_) => self.send_text(inbound, "（模型没有返回内容）").await,
             Err(e) => {
                 let msg = format!("处理失败：{}", truncate(&e.to_string(), 400));
-                self.send_text(chat_id, reply_to, &msg).await
+                self.send_text(inbound, &msg).await
             }
         }
     }
 
-    /// 发送回复：按上限分条，每条走一遍 ledger（账本以整条回复为一条）。
-    async fn send_reply(&self, chat_id: i64, reply_to: i64, text: &str) -> Result<()> {
+    /// 发送回复：按上限分条，账本以整条回复为一条。
+    async fn send_reply(&self, inbound: &Inbound, text: &str) -> Result<()> {
         let chunks = split_reply(text, self.inner.config.gateway.max_reply_chars);
         if chunks.is_empty() {
             return Ok(());
         }
 
-        let delivery = Delivery::new(chat_id, text.to_string());
+        let delivery = Delivery::new(&inbound.platform, &inbound.chat_id, text.to_string());
         let delivery_id = delivery.id.clone();
 
         if let Err(e) = self.inner.state.begin_delivery(delivery.clone()).await {
@@ -261,16 +228,25 @@ impl Dispatcher {
             tracing::error!(error = %e, "更新投递状态失败");
         }
 
-        let mut last_id: Option<i64> = None;
+        let mut last_id: Option<String> = None;
         let mut failure: Option<String> = None;
         for (idx, chunk) in chunks.iter().enumerate() {
             match self
                 .inner
-                .telegram
-                .send_message(chat_id, chunk, if idx == 0 { Some(reply_to) } else { None })
+                .sender
+                .send(
+                    &inbound.platform,
+                    &inbound.chat_id,
+                    chunk,
+                    if idx == 0 {
+                        inbound.reply_to.as_deref()
+                    } else {
+                        None
+                    },
+                )
                 .await
             {
-                Ok(sent) => last_id = Some(sent.message_id),
+                Ok(sent) => last_id = Some(sent.id),
                 Err(e) => {
                     failure = Some(e.to_string());
                     break;
@@ -285,7 +261,7 @@ impl Dispatcher {
                     .state
                     .update_delivery(&delivery_id, |d| {
                         d.state = DeliveryState::Delivered;
-                        d.telegram_message_id = last_id;
+                        d.platform_message_id = last_id;
                         d.last_error = None;
                     })
                     .await
@@ -294,7 +270,12 @@ impl Dispatcher {
                 }
             }
             Some(err) => {
-                tracing::error!(chat_id, error = %err, "发送回复失败");
+                tracing::error!(
+                    platform = %inbound.platform,
+                    chat_id = %inbound.chat_id,
+                    error = %err,
+                    "发送回复失败"
+                );
                 let _ = self
                     .inner
                     .state
@@ -308,17 +289,20 @@ impl Dispatcher {
         Ok(())
     }
 
-    async fn send_text(&self, chat_id: i64, reply_to: i64, text: &str) -> Result<()> {
+    async fn send_text(&self, inbound: &Inbound, text: &str) -> Result<()> {
         if text.trim().is_empty() {
             return Ok(());
         }
-        let sent = self
-            .inner
-            .telegram
-            .send_message(chat_id, text, Some(reply_to))
+        self.inner
+            .sender
+            .send(
+                &inbound.platform,
+                &inbound.chat_id,
+                text,
+                inbound.reply_to.as_deref(),
+            )
             .await
-            .map_err(|e| anyhow!("Telegram 发送失败: {e}"))?;
-        let _ = sent;
+            .map_err(|e| anyhow!("发送失败: {e}"))?;
         Ok(())
     }
 
@@ -331,51 +315,63 @@ impl Dispatcher {
         };
         let elapsed = self.inner.started.elapsed();
         let (h, m) = (elapsed.as_secs() / 3600, (elapsed.as_secs() % 3600) / 60);
+        let cursors: Vec<String> = state
+            .cursors
+            .iter()
+            .map(|(p, c)| format!("{p}={c}"))
+            .collect();
+        let cursor_text = if cursors.is_empty() {
+            "-".to_string()
+        } else {
+            cursors.join(", ")
+        };
+        let seen_total: usize = state.seen.values().map(|v| v.len()).sum();
         Ok(format!(
             "bolloon gateway 状态\n\
              - 运行: {h}h{m}m\n\
              - bolloon API: {health}\n\
              - 投递: 已发 {} / 失败 {} / 待发 {} / 发送中 {}\n\
-             - offset: {}\n\
-             - 已处理 update: {}",
+             - cursor: {}\n\
+             - 已处理: {seen_total} / 会话: {}",
             stats.delivered,
             stats.failed,
             stats.pending,
             stats.attempting,
-            state.offset,
-            state.seen_update_ids.len()
+            cursor_text,
+            state.sessions.len()
         ))
     }
 }
 
-fn chat_key(chat: &Chat, user: Option<&User>) -> String {
-    match user {
-        Some(u) if chat.kind == "private" => format!("dm:{}", u.id),
-        _ => format!("chat:{}", chat.id),
-    }
-}
-
-/// 持续发送 typing （Telegram 的 typing 约 5 秒过期）
+/// 持续发送 typing（各平台适配器实现；不支持的返回 Ok）
 struct TypingGuard {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl TypingGuard {
-    async fn start(telegram: TelegramApi, chat_id: i64, interval_secs: u64) -> Self {
+    async fn start(
+        sender: Arc<dyn MessageSender>,
+        platform: &str,
+        chat_id: &str,
+        interval_secs: u64,
+    ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let handle = tokio::spawn({
+            let sender = sender.clone();
+            let platform = platform.to_string();
+            let chat_id = chat_id.to_string();
             let stop = stop.clone();
             async move {
                 let mut ticker = interval(Duration::from_secs(interval_secs.max(1)));
                 ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-                let _ = telegram.send_chat_action(chat_id, "typing").await;
+                let _ = sender.typing(&platform, &chat_id).await;
                 loop {
                     ticker.tick().await;
                     if stop.load(Ordering::SeqCst) {
                         break;
                     }
-                    if telegram.send_chat_action(chat_id, "typing").await.is_err() {
+                    if sender.typing(&platform, &chat_id).await.is_err() {
                         break;
                     }
                 }
@@ -393,4 +389,13 @@ impl TypingGuard {
             let _ = handle.await;
         }
     }
+}
+
+/// 一个可运行平台（Telegram/QQ/WeChat…）：自带出站 sender，负责 inbound 循环。
+/// 下游只看到 protocol::Inbound；多平台共享同一个 Dispatcher/ledger。
+#[async_trait::async_trait]
+pub trait Platform: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn sender(&self) -> Arc<dyn MessageSender>;
+    async fn run(&self, dispatcher: Arc<Dispatcher>, state: Arc<AppState>) -> Result<()>;
 }

@@ -10,12 +10,16 @@ description = "Bolloon bot gateway — 把 Telegram 等外部 bot 消息接进�
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+async-trait.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 reqwest = { workspace = true }
 toml = "1"
 uuid = { workspace = true, features = ["v4", "serde"] }
+base64 = "0.22"
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+futures-util = "0.3"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
