@@ -19,8 +19,7 @@ tags: [model, model-selection, provider, base-url, session-scope, run-snapshot, 
 变异验证 **5/5 判红 + 口径臂 M6 判红** (每条都红在它该红的条目上); 全部模型调用打到**本地假上游**
 (**0 次真 LLM, 成本 0**), 没做到的逐条写在 [§5](#5-没做到--有保留逐条如实说)。
 
-- **可重跑**: `npx tsx scripts/verify-model-acceptance.ts` (16 条全跑, 本机 **~44s**) ·
-  单条: `… scripts/verify-model-acceptance.ts 7 12` · 变异: `python3 scripts/verify-model-acceptance-mutations.py`
+- **可重跑**：TS 时代脚本已随纯 Rust 迁移移除（本报告为历史记录；当前以 Rust 测试/CI 为准）。
 - **凭据**: 假上游的 key 全是 `stub-*` 假值; 隔离 HOME 里**没有**机主真实配置/凭据; 报告与产物里**无真凭据** `[REDACTED]`。
 
 ---
@@ -317,25 +316,7 @@ P6 入口收敛 · P7 长任务策略 · 飞轮冻结门)。本门的主张不�
 
 ## 6. 怎么重跑
 
-```bash
-# 1) 16 条逐条真跑 (本机 ~44s)
-npx tsx scripts/verify-model-acceptance.ts
-
-# 2) 只跑指定条目 (调试用)
-npx tsx scripts/verify-model-acceptance.ts 1 4 7 12 15
-
-# 3) 门是否承重: 裸跑口径门 + 6 条变异各真跑一遍门 (~6.5 分钟)
-python3 scripts/verify-model-acceptance-mutations.py
-#    只跑某一条 / 只跑裸跑口径门
-python3 scripts/verify-model-acceptance-mutations.py --only M4
-python3 scripts/verify-model-acceptance-mutations.py --only baseline
-#    同一条连跑 N 遍 (如实看稳定性: 每次红几条 / 红在哪些条目)
-python3 scripts/verify-model-acceptance-mutations.py --only M4 --repeat 3
-
-# 产物
-#   <系统临时目录>/bolloon-model-acceptance-<rand>/model-acceptance-report.json   (逐条 JSON: 断言 · 反事实 · 产物路径)
-#   隔离 HOME: <上面那个目录>/home/  (runs/ goals/ model-sessions.json model-discovery-cache.json …)
-```
+> TS 时代脚本已随纯 Rust 迁移移除；无对应命令（本节为历史记录，当前以 Rust 测试/CI 为准）。
 
 - 门**自清**: 每次跑都新建隔离 HOME + 随机端口假上游, 结束关掉全部 server, 不动机主真实 `~/.bolloon`。
 - 退出码: 0 = 16 条全过 (`条目 16/16 · 断言 N/N · 反事实 M/M 符合预期` + 若干条`外部臂 SKIP`); 非 0 = 有红项 (末行列出红项与证据)。
@@ -351,4 +332,4 @@ python3 scripts/verify-model-acceptance-mutations.py --only M4 --repeat 3
 - [model-discovery.md](./model-discovery.md) — P5 发现与缓存 (回退链 · 不静默删 provider)
 - [provider-registry.md](./provider-registry.md) — P3 注册表 (含"是否允许当长期任务执行器")
 - [model-url-chain.md](./model-url-chain.md) — P4 探测原语与失败七类
-- [verify-model-acceptance.ts](../../scripts/verify-model-acceptance.ts) · [verify-model-acceptance-mutations.py](../../scripts/verify-model-acceptance-mutations.py) · [model-acceptance-child.ts](../../scripts/lib/model-acceptance-child.ts)
+- TS 时代脚本已移除（`verify-model-acceptance.ts`、`verify-model-acceptance-mutations.py`、`lib/model-acceptance-child.ts`）；纯 Rust 迁移后无对应文件。

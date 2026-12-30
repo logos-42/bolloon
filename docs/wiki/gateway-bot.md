@@ -1,15 +1,15 @@
 ---
-title: Bot gateway（Telegram/QQ/微信 → 本地 agent）
-source: 会话 2026-12-23（Rust 工作区新增 crate `bolloon-gateway`）
+title: Bot gateway（Telegram/QQ/微信/DIAP → 本地 agent）
+source: 会话 2026-12-23（Rust 工作区新增 crate `bolloon-gateway`）+ 2026-12-30（DIAP 原生直连）
 created: 2026-12-23
-last_confirmed: 2026-12-23
+last_confirmed: 2026-12-30
 schema_version: 2
 audience: self
 stage: current
 status: current
 confidence: high
 entity_type: chapter
-tags: [gateway, telegram, qq, weixin, bot, rust, hermes-borrow, delivery-ledger]
+tags: [gateway, telegram, qq, weixin, diap, bot, rust, hermes-borrow, delivery-ledger]
 ---
 
 # Bot gateway（Telegram / QQ / 微信 → 本地 agent）
@@ -26,6 +26,7 @@ tags: [gateway, telegram, qq, weixin, bot, rust, hermes-borrow, delivery-ledger]
   但 Hermes 是 Python 单体，Telegram 适配器单就 6k 行（媒体、topic、富文本、洪水控制）。
 - 本轮 **Telegram 长轮训 + QQ WebSocket + 微信 iLink 长轮训**，纯文本 + 命令；独立 Rust crate 与独立进程，避免影响 App/CLI。
 - 三个平台复用同一 `Platform` 接口、dispatcher/ledger/engine；QQ/微信适配器从 Hermes 插件源码反推协议（真实凭据未验证）。
+- 2026-12-30 增加 **DIAP 原生直连**（`diap-backend` 特征，`diap-rs-sdk 0.3.7`）：`src/diap/` 的 `DiapPlatform`/`DiapSender` 直连 iroh，把 IrohMessage 当 Hermes ChatMessage JSON 收发；复用同一 dispatcher/ledger/engine。配置 `[diap]`（enabled/allow_all/allowed_node_ids/allowed_chat_ids/once_timeout_secs），纯 DIAP 设 `telegram.enabled=false`；构建需 `--features diap-backend`。与 Hermes 默认 **gossip** 传输不同：直连需对端用直连模式（Hermes 插件直连/Rust 直连客户端）；gossip 适配后续。allowlist 空=拒绝（fail closed，区别于 Telegram 空=允许），文本仅，`once` 窗口后中止任务。
 
 ## 架构
 
@@ -57,12 +58,15 @@ bolloon web（127.0.0.1:54188）—— 唯一执行面：agent、工具、Harnes
 | `telegram.rs` | Bot API 客户端（getUpdates/sendMessage/sendChatAction/getMe）、429/5xx 重试、错误不带 URL |
 | `qq.rs` | QQ WebSocket 网关（gateway URL、Identify/Resume、op 0/10/11/7/9、REST 发送、token 缓存） |
 | `weixin.rs` | 微信 iLink 长轮训（headers、context_token、sync_buf cursor、sendmessage、分条/去重） |
-| `dispatcher.rs` | per-chat worker、命令分发、/new 会话映射、typing 心跳、分条发送、ledger 更新；`Platform` trait + `PlatformHub` |
-| `protocol.rs` | `Inbound`/`ChatType`/`MessageSender`/`SentMessage` 协议（三平台唯一下游接口） |
+| `dispatcher.rs` | per-chat worker、命令分发、/new 会话映射、typing 心跳、分条发送、ledger 更新；`Platform` trait + `PlatformHub`（Telegram/QQ/微信/DIAP） |
+| `protocol.rs` | `Inbound`/`ChatType`/`MessageSender`/`SentMessage` 协议（四平台唯一下游接口） |
 | `engine.rs` | 本地 `/api/chat` 与 `/api/chat/stop` |
 | `state.rs` | state.json 原子写、offset/seen/会话/投递账本、崩溃恢复 |
 | `text.rs` | 分条（优先换行边界）与截断 |
 | `chat.rs` | 斜杠命令与文案 |
+| `diap/mod.rs` | DIAP 门（feature/diap-backend 门控） |
+| `diap/protocol.rs` | ChatMessage 编解码/allowlist/parse/去重 key（Hermes 兼容） |
+| `diap/platform.rs` | DiapPlatform/DiapSender：iroh 直连、listener、allowlist+去重、dispatch/reply；roundtrip + 平台 E2E 测试 |
 
 ## 状态与崩溃语义
 
@@ -108,6 +112,14 @@ poll_timeout_secs = 30
 # allowed_chat_ids = ["room_or_user_id"]
 # allowed_user_ids = ["from_user_id"]
 
+# DIAP 原生直连（--features diap-backend 构建；纯 DIAP 时 telegram.enabled=false）
+# [diap]
+# enabled = true
+# allow_all = true                      # 或 allowed_node_ids / allowed_chat_ids（空=拒绝）
+# allowed_node_ids = ["<node_id>"]
+# allowed_chat_ids = ["<chat_id>"]
+# once_timeout_secs = 30
+
 [local]
 api_url = "http://127.0.0.1:54188"
 request_timeout_secs = 120
@@ -152,18 +164,19 @@ bolloon-gateway status     # 配置/账本/本地 API 健康（不打印 token�
 |---|---|
 | `delivery_ledger`（outbox 三态 + 崩溃语义） | `state.rs` 同构，attempting 回 pending 重发 |
 | `SessionSource`（platform/chat/type/user/thread） | `chat_key` 简化版（dm:/chat:），群不区分用户 |
-| platform adapter 插件机制 | `Platform` trait + `platform_from_config` 工厂（Telegram/QQ/微信） |
+| platform adapter 插件机制 | `Platform` trait + `platform_from_config` 工厂（Telegram/QQ/微信/DIAP） |
 | `channel_directory`/同类错误节流 | 未做（单 bot、单进程） |
 | 6k 行 Telegram 适配（媒体/topic/富文本/洪水） | 刻意不做，避免重走 |
+| Hermes DIAP 插件（默认 gossip / 可直连） | 本轮 Rust 直连 iroh + ChatMessage；gossip 适配未做 |
 
 ## 验证
 
-- `cargo test -p bolloon-gateway`：**46 单测**（Telegram/分条/命令/配置 8 + QQ 20 + 微信 18）+ 1 e2e。
-  e2e 用真实 release 级二进制 + mock Telegram Bot API + mock `/api/chat`：发消息 → echo → 1200 字符分条（1000/206）→ `/status` → state.json 出现 `delivered`。
-- QQ/微信另有 mock 冒烟（本地 WS/iLink + mock 发送）：QQ 验证 Identify/Resume/群与私聊路径/拒绝；微信验证 headers/context_token/cursor/去重/拒绝。
+- `cargo test -p bolloon-gateway --features diap-backend`：**54/0**（6 协议单测 + 双节点 iroh roundtrip + 平台 run→mock `/api/chat`→回复 E2E + 既有 46）+ 1 e2e；`cargo test -p bolloon-gateway`（默认特征）**52/0**（46 + 6 协议）；`cargo check --workspace` 0 error；fmt 干净。
+- `cargo test -p bolloon-gateway`：既有 46 单测（Telegram/分条/命令/配置 8 + QQ 20 + 微信 18）+ 1 e2e；e2e 用真实 release 级二进制 + mock Telegram Bot API + mock `/api/chat`：发消息 → echo → 1200 字符分条（1000/206）→ `/status` → state.json 出现 `delivered`。
+- QQ/微信另有 mock 冒烟（本地 WS/iLink + mock 发送）：QQ 验证 Identify/Resume/群与私聊路径/拒绝；微信验证 headers/context_token/cursor/去重/拒绝；DIAP 双节点 roundtrip + 平台 dispatch/reply E2E（mock `/api/chat`）。
 - `cargo clippy -p bolloon-gateway --all-targets`：0 warning（仓库既有的 workspace manifest 警告除外）。
 - `cargo build --release -p bolloon-gateway`：成功（rustc 1.100.1）。
-- **未验证**：真实 Telegram/QQ/微信 token、真实 Bot API/iLink/gateway（无凭据）；QQ wss 依赖 rustls 特性（已配）。
+- **未验证**：真实 Telegram/QQ/微信 token、真实 Bot API/iLink/gateway（无凭据）；QQ wss 依赖 rustls 特性（已配）；DIAP 需真实第三方直连客户端（Hermes 默认 gossip 传输不同）；全量 workspace 测试以本次运行为准。
 
 ## 已知限制与下一步
 
@@ -174,3 +187,4 @@ bolloon-gateway status     # 配置/账本/本地 API 健康（不打印 token�
 5. 流式返回（先发占位或 edit）；群内 @bot 识别与按用户/群授权（QQ/微信已按 chat+user 授权）。
 6. `bolloon gateway status` 子命令；与 Tauri/App 常驻/托盘集成。
 7. 账本可视化（/status 已给计数，加失败原因列表）。
+8. DIAP 直连 vs Hermes 默认 gossip：本实现直连 iroh + ChatMessage，Hermes 默认 gossip 对端需直连模式（或后续 gateway gossip 适配）；真实第三方 DIAP 聊天客户端未跑；仅文本；`once` 窗口后中止任务（常驻用 run）。
