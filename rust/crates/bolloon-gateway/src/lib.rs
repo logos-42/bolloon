@@ -10,6 +10,7 @@
 
 pub mod chat;
 pub mod config;
+pub mod diap;
 pub mod dispatcher;
 pub mod engine;
 pub mod protocol;
@@ -262,23 +263,35 @@ impl MessageSender for PlatformHub {
     }
 }
 
-fn build_platforms(config: &Config) -> Result<Vec<Arc<dyn Platform>>> {
+async fn build_platforms(config: &Config) -> Result<Vec<Arc<dyn Platform>>> {
     let mut out: Vec<Arc<dyn Platform>> = Vec::new();
 
-    let token = config.resolve_token()?;
-    let api = TelegramApi::new(&config.telegram, token)?;
-    let telegram_sender: Arc<dyn MessageSender> = Arc::new(TelegramSender { api: api.clone() });
-    out.push(Arc::new(TelegramPlatform {
-        api,
-        cfg: config.telegram.clone(),
-        sender: telegram_sender,
-    }));
+    if config.telegram.enabled {
+        let token = config.resolve_token()?;
+        let api = TelegramApi::new(&config.telegram, token)?;
+        let telegram_sender: Arc<dyn MessageSender> = Arc::new(TelegramSender { api: api.clone() });
+        out.push(Arc::new(TelegramPlatform {
+            api,
+            cfg: config.telegram.clone(),
+            sender: telegram_sender,
+        }));
+    }
 
     if let Some(p) = qq::platform_from_config(config) {
         out.push(p);
     }
     if let Some(p) = weixin::platform_from_config(config) {
         out.push(p);
+    }
+    #[cfg(feature = "diap-backend")]
+    {
+        if let Some(p) = diap::platform_from_config(&config.diap).await? {
+            out.push(p);
+        }
+    }
+    #[cfg(not(feature = "diap-backend"))]
+    if config.diap.enabled {
+        tracing::warn!("DIAP 已启用，但当前二进制未编译 diap-backend 特征，已跳过");
     }
     Ok(out)
 }
@@ -291,6 +304,31 @@ pub async fn run_loop(config_path: Option<&Path>, once: bool) -> Result<()> {
     state.save().await?; // 落盘 v2 迁移结果
 
     if once {
+        #[cfg(feature = "diap-backend")]
+        if config.diap.enabled {
+            let platform = diap::platform_from_config(&config.diap)
+                .await?
+                .ok_or_else(|| anyhow!("DIAP 已启用但无法创建平台"))?;
+            let sender = platform.sender();
+            let hub = Arc::new(PlatformHub {
+                senders: HashMap::from([("diap", sender)]),
+            });
+            let engine = engine::Engine::new(&config.local)?;
+            let dispatcher = Arc::new(Dispatcher::new(hub, engine, config.clone(), state.clone()));
+            let handle = tokio::spawn({
+                let platform = platform;
+                async move {
+                    let _ = platform.run(dispatcher, state).await;
+                }
+            });
+            let window = std::time::Duration::from_secs(config.diap.once_timeout_secs.max(1));
+            let abort = handle.abort_handle();
+            let _ = tokio::time::timeout(window, handle).await;
+            abort.abort();
+            tracing::info!("once: DIAP 窗口处理完毕");
+            return Ok(());
+        }
+
         let token = config.resolve_token()?;
         let api = TelegramApi::new(&config.telegram, token)?;
         let sender: Arc<dyn MessageSender> = Arc::new(TelegramSender { api: api.clone() });
@@ -316,7 +354,7 @@ pub async fn run_loop(config_path: Option<&Path>, once: bool) -> Result<()> {
         return Ok(());
     }
 
-    let platforms = build_platforms(&config)?;
+    let platforms = build_platforms(&config).await?;
     let hub_senders: HashMap<&'static str, Arc<dyn MessageSender>> =
         platforms.iter().map(|p| (p.name(), p.sender())).collect();
     let hub = Arc::new(PlatformHub {
@@ -374,6 +412,19 @@ pub async fn status(config_path: Option<&Path>) -> Result<()> {
         "  weixin: enabled={} base={} token_env={}",
         config.weixin.enabled, config.weixin.base_url, config.weixin.token_env
     );
+    println!("  telegram enabled: {}", config.telegram.enabled);
+    println!(
+        "  diap: enabled={} allow_all={} nodes={:?} chats={:?} once={}s",
+        config.diap.enabled,
+        config.diap.allow_all,
+        config.diap.allowed_node_ids,
+        config.diap.allowed_chat_ids,
+        config.diap.once_timeout_secs
+    );
+    #[cfg(not(feature = "diap-backend"))]
+    if config.diap.enabled {
+        println!("  提示: 当前二进制未编译 diap-backend，DIAP 未启用");
+    }
     println!("  local api:    {}", config.local.api_url);
     println!(
         "  allowlist tg: chat={:?} user={:?}",

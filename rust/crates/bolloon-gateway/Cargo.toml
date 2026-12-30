@@ -20,6 +20,10 @@ uuid = { workspace = true, features = ["v4", "serde"] }
 base64 = "0.22"
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
+diap-rs-sdk = { version = "0.3.7", optional = true }
+
+[features]
+diap-backend = ["dep:diap-rs-sdk"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }

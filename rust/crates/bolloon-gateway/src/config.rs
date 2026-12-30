@@ -44,6 +44,10 @@ fn default_typing_interval() -> u64 {
     4
 }
 
+fn default_true() -> bool {
+    true
+}
+
 fn default_qq_token_env() -> String {
     "QQ_BOT_TOKEN".to_string()
 }
@@ -73,6 +77,8 @@ pub struct Config {
     #[serde(default)]
     pub weixin: WeixinConfig,
     #[serde(default)]
+    pub diap: DiapConfig,
+    #[serde(default)]
     pub local: LocalConfig,
     #[serde(default)]
     pub gateway: GatewayConfig,
@@ -80,6 +86,8 @@ pub struct Config {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct TelegramConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     #[serde(default = "default_token_env")]
     pub bot_token_env: String,
     /// token 文件（建议 0600，内容一行 token）
@@ -103,6 +111,7 @@ pub struct TelegramConfig {
 impl Default for TelegramConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             bot_token_env: default_token_env(),
             bot_token_file: None,
             bot_token: None,
@@ -233,10 +242,50 @@ impl Default for GatewayConfig {
     }
 }
 
+/// DIAP 原生直连（iroh）。默认关闭；启用后需要 allow_all 或白名单（fail closed）。
+#[derive(Debug, Clone, Deserialize)]
+pub struct DiapConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub allow_all: bool,
+    #[serde(default)]
+    pub allowed_node_ids: Vec<String>,
+    #[serde(default)]
+    pub allowed_chat_ids: Vec<String>,
+    #[serde(default = "default_once_timeout")]
+    pub once_timeout_secs: u64,
+}
+
+fn default_once_timeout() -> u64 {
+    30
+}
+
+impl Default for DiapConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            allow_all: false,
+            allowed_node_ids: Vec::new(),
+            allowed_chat_ids: Vec::new(),
+            once_timeout_secs: default_once_timeout(),
+        }
+    }
+}
+
 impl Config {
     pub fn validate(&self) -> Result<()> {
         if self.telegram.poll_timeout_secs == 0 {
             anyhow::bail!("telegram.poll_timeout_secs 不能为 0");
+        }
+        if self.diap.enabled
+            && !self.diap.allow_all
+            && self.diap.allowed_node_ids.is_empty()
+            && self.diap.allowed_chat_ids.is_empty()
+        {
+            anyhow::bail!(
+                "diap.enabled 时需要 allow_all = true，或填 allowed_node_ids / allowed_chat_ids（fail closed）"
+            );
         }
         if self.local.request_timeout_secs == 0 {
             anyhow::bail!("local.request_timeout_secs 不能为 0");
@@ -339,6 +388,7 @@ poll_timeout_secs = 30
 # 允许的 chat / user id，非空即白名单
 # allowed_chat_ids = [123456789]
 # allowed_user_ids = [123456789]
+# 纯 DIAP 时可设 enabled = false（默认 true；run 需要 Telegram token）
 
 # QQ 机器人（WebSocket 网关 + REST 发送）。token 可直接是 app access token，
 # 也可留空用 app_id/client_secret 自动获取（有效期 ~2h，代码会缓存）。
@@ -357,6 +407,13 @@ poll_timeout_secs = 30
 # account_id = ""                       # 机器人自身 user id（用于判断群/私聊，可空）
 # allowed_chat_ids = ["room_or_user_id"]
 # allowed_user_ids = ["from_user_id"]
+
+# DIAP 原生直连（iroh；需要 --features diap-backend 构建）
+# enabled = true
+# allow_all = false
+# allowed_node_ids = ["<peer node id>"]                      # 私聊/发送者白名单
+# allowed_chat_ids = ["<group/coordinator node id>"]          # 群/协调者
+# once_timeout_secs = 30
 
 [local]
 api_url = "http://127.0.0.1:54188"
