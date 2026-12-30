@@ -203,7 +203,7 @@ docker run --rm bolloon-agent:local --version
 两条都过才 exit 0 (healthy); 任一条不过 exit 1 (unhealthy)
 ```
 
-- **为什么是这两条**: ① 是 `src/web/server.ts` 的 `healthCheck()` 端点 (含 version / uptime);
+- **为什么是这两条**: ① 是 Rust 版 `rust/crates/bolloon-web/src/server.rs` 的 health 端点 (含 version / uptime);
   ② 直接证明**前端真的编进镜像并被服务** (缺 `dist/web` 时 `serveStaticHtml` 回 404)。
   于是"进程活着但 Web 面没起来 / 前端没打进镜像 / 端口 bind 在错误地址"都会判死。
 - **为什么不用 `/api/setup` 的 ready**: 未初始化就 unhealthy 会让容器重启循环 —— 那是**没配密钥**,
@@ -289,6 +289,6 @@ EACCES: permission denied, open '/home/bolloon/.bolloon/…'
 ## 10. 参考
 
 - [Dockerfile](../../Dockerfile) · [docker-compose.yml](../../docker-compose.yml) · [.dockerignore](../../.dockerignore) · [.env.example](../../.env.example)
-- 端口/绑定: [src/index.ts](../../src/index.ts) 的 `mode === 'web'` 分支 · [src/web/server.ts](../../src/web/server.ts) 的 `healthCheck` 与 `BOLLOON_HOST` 处理
+- 端口/绑定: [rust/crates/bolloon-cli/src/main.rs](../../rust/crates/bolloon-cli/src/main.rs) 的 `mode === 'web'` 分支 · [rust/crates/bolloon-web/src/server.rs](../../rust/crates/bolloon-web/src/server.rs) 的 `healthCheck` 与 `BOLLOON_HOST` 处理
 - 状态目录契约: `BOLLOON_HOME` > `$HOME/.bolloon`
 - 邻居页: [runtime-profile.md](./runtime-profile.md)(校验脚本矩阵) · [current-status.md](./current-status.md)(线上状态)
