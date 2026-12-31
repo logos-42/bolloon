@@ -1,0 +1,168 @@
+<!doctype html><html><head><meta charset="utf-8"><title>top live fixture</title>
+<style>
+:root{--accent:#c4d640;--glow:#e05c5c;--panel:#1b1b1b;--line:#2a2e38;--muted:#8a90a0}
+body{background:#0d0f14;color:#e8eaf0;font:13px/1.5 -apple-system,sans-serif;padding:16px}
+#topBar{display:flex;align-items:center;gap:8px;padding:0 10px;border-bottom:1px solid var(--line);height:34px}
+.grow{flex:1}
+.top-live-btn{display:inline-flex;align-items:center;gap:6px;position:relative;background:transparent;border:0;padding:3px 7px;border-radius:6px;cursor:pointer;color:var(--accent)}
+.top-live-btn:hover{background:rgba(127,127,127,.16)}
+.top-live-btn.idle{opacity:.55}
+.tl-spin{width:13px;height:13px;border-radius:50%;border:2px solid rgba(127,127,127,.25);border-top-color:var(--accent);display:block;animation:spinRun .9s linear infinite}
+.top-live-btn.idle .tl-spin{animation:none;border-color:rgba(127,127,127,.3);border-top-color:rgba(127,127,127,.45)}
+@keyframes spinRun{to{transform:rotate(360deg)}}
+.tl-count{position:absolute;top:-2px;right:-2px;min-width:14px;height:14px;border-radius:7px;background:var(--glow);color:#1a1300;font-size:9.5px;font-weight:700;line-height:14px;text-align:center;padding:0 3px}
+.top-tabs-menu{position:fixed;z-index:2147483000;min-width:176px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:6px;box-shadow:0 12px 34px rgba(0,0,0,.30);display:flex;flex-direction:column;gap:2px;font-size:13px}
+.top-tabs-menu[hidden]{display:none}
+.top-tabs-menu .tt-item{display:flex;align-items:center;gap:8px;width:100%;text-align:left;background:transparent;border:0;color:inherit;font:inherit;padding:8px 10px;border-radius:7px;cursor:pointer}
+.top-tabs-menu .tt-item:hover{background:rgba(127,127,127,.18)}
+.top-tabs-menu .tl-sec{font-size:10.5px;color:var(--muted);padding:4px 10px 2px;letter-spacing:.5px}
+.top-tabs-menu .tl-run-dot,.top-tabs-menu .tl-on-dot{flex:none;width:7px;height:7px;border-radius:50%;background:var(--glow)}
+.top-tabs-menu .tl-on-dot{background:#6dd58c}
+.top-tabs-menu .tl-txt{min-width:0;flex:1;display:flex;align-items:baseline;gap:6px;overflow:hidden;white-space:nowrap}
+.top-tabs-menu .tl-txt>span{overflow:hidden;text-overflow:ellipsis}
+.top-tabs-menu .tl-txt small{color:var(--muted);font-size:11px;flex:none}
+.top-tabs-menu .tl-empty{padding:10px;font-size:11.5px;color:var(--muted)}
+</style></head><body>
+<div id="topBar"><span>Bolloon</span><span class="grow"></span>
+  <button id="topLiveBtn" class="top-live-btn" type="button" aria-haspopup="menu" aria-expanded="false" title="活动面板"><span class="tl-spin" aria-hidden="true"></span><span class="tl-count" id="topLiveCount" hidden></span></button>
+</div>
+<div id="topLiveMenu" class="top-tabs-menu" role="menu" hidden></div>
+<div id="log"></div>
+<script>
+/* ── stub 环境 ── */
+const $=id=>document.getElementById(id);
+const escapeHTML=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const calls=[];
+const busySessions=new Set();
+const state={
+  agents:[{id:'agent-001',name:'阿澳'},{id:'agent-002',name:'小宝'}],
+  sessions:[{id:'sess-run-1',agent_id:'agent-001',title:'修构建脚本'},{id:'sess-run-2',agent_id:'agent-002',title:'写周报'},{id:'sess-idle',agent_id:'agent-002',title:'闲聊'}],
+};
+let awareness={agents:[
+  {id:'agent-001',name:'阿澳',is_current:true,online:true,last:{ago:'刚刚',summary:'自己刚动过',session_id:'sess-run-1'}},
+  {id:'agent-002',name:'小宝',is_current:false,online:true,last:{ago:'2 分钟前',summary:'跑完一轮工具调用',session_id:'sess-run-2'}},
+  {id:'agent-003',name:'老缓',is_current:false,online:false},
+],activity:[]};
+function pickSession(id){calls.push(['pickSession',id]);}
+function pickAgent(id){calls.push(['pickAgent',id]);}
+function jumpPeer(aid,sid){const s=(state.sessions||[]).find(x=>x.id===sid);if(s){pickSession(sid);return;}if(aid&&(state.agents||[]).some(x=>x.id===aid)){pickAgent(aid);return;}}
+
+/* ── 被测真实代码 (与 index.html 逐字一致) ── */
+function aliveRunning(){
+  return (state.sessions||[]).filter(s=>busySessions&&busySessions.has(s.id));
+}
+function alivePeers(){
+  return (awareness.agents||[]).filter(a=>a.online&&!a.is_current);
+}
+function renderTopLive(){
+  const btn=$('topLiveBtn');if(!btn)return;
+  const run=aliveRunning(),peers=alivePeers();
+  const alive=run.length+peers.length>0;
+  btn.classList.toggle('idle',!alive);
+  btn.title=alive
+    ?`活着：${run.length} 个会话在跑${peers.length?` · ${peers.length} 个同伴在线`:''}（点开看）`
+    :'当前没有活动（点开看）';
+  const c=$('topLiveCount');
+  if(c){c.hidden=!run.length;c.textContent=run.length?String(run.length):'';}
+  const menu=$('topLiveMenu');
+  if(!menu||menu.hidden)return;
+  let html='';
+  if(run.length){
+    html+='<div class="tl-sec">运行中</div>'+run.map(s=>{
+      const ag=(state.agents||[]).find(x=>x.id===s.agent_id);
+      return `<button class="tt-item" data-live-sid="${escapeHTML(s.id)}" type="button" role="menuitem"><span class="tl-run-dot"></span><span class="tl-txt"><span>${escapeHTML(s.title||'新对话')}</span>${ag?`<small>${escapeHTML(ag.name)}</small>`:''}</span></button>`;
+    }).join('');
+  }
+  if(peers.length){
+    html+='<div class="tl-sec">在线同伴</div>'+peers.map(a=>{
+      const last=a.last?`${a.last.ago} · ${String(a.last.summary||'').slice(0,26)}`:'在线';
+      const sid=a.last&&a.last.session_id?` data-live-sid="${escapeHTML(a.last.session_id)}"`:'';
+      return `<button class="tt-item" data-live-aid="${escapeHTML(a.id)}"${sid} type="button" role="menuitem"><span class="tl-on-dot"></span><span class="tl-txt"><span>${escapeHTML(a.name)}</span><small>${escapeHTML(last)}</small></span></button>`;
+    }).join('');
+  }
+  menu.innerHTML=html||'<div class="tl-empty">都在休息 · 没有正在运行的活动</div>';
+}
+function toggleTopLive(force){
+  const btn=$('topLiveBtn'),menu=$('topLiveMenu');
+  if(!btn||!menu)return;
+  const show=(force===undefined)?menu.hidden:!!force;
+  menu.hidden=!show;
+  btn.setAttribute('aria-expanded',show?'true':'false');
+  if(show){
+    renderTopLive();
+    const r=btn.getBoundingClientRect();
+    const mw=menu.offsetWidth||210,mh=menu.offsetHeight||120;
+    let left=r.right-mw,top=r.bottom+6;
+    if(left<8)left=8;
+    if(left+mw>innerWidth-8)left=Math.max(8,innerWidth-mw-8);
+    if(top+mh>innerHeight-8)top=Math.max(8,innerHeight-mh-8);
+    menu.style.left=left+'px';menu.style.top=top+'px';
+  }
+}
+(function initTopLive(){
+  const btn=$('topLiveBtn'),menu=$('topLiveMenu');
+  if(!btn||!menu)return;
+  btn.addEventListener('click',(e)=>{e.preventDefault();e.stopPropagation();toggleTopLive();});
+  document.addEventListener('click',(e)=>{if(!menu.hidden&&!menu.contains(e.target)&&!btn.contains(e.target))toggleTopLive(false);});
+  document.addEventListener('keydown',(e)=>{if(e.key==='Escape'&&!menu.hidden)toggleTopLive(false);});
+  menu.addEventListener('click',(e)=>{
+    const it=e.target.closest('.tt-item');if(!it)return;
+    e.preventDefault();e.stopPropagation();
+    const sid=it.dataset.liveSid,aid=it.dataset.liveAid;
+    toggleTopLive(false);
+    if(sid&&aid){jumpPeer(aid,sid);return;}
+    if(sid){pickSession(sid);return;}
+    if(aid&&(state.agents||[]).some(x=>x.id===aid)){pickAgent(aid);return;}
+  });
+})();
+
+/* ── 断言 ── */
+const assert=(c,m)=>{document.body.insertAdjacentHTML('beforeend','<div style="color:'+(c?'#6dd58c':'#e05c5c')+'">'+(c?'PASS':'FAIL')+': '+m+'</div>');};
+// 1. 有活动 (在线同伴) → 不 idle, 转圈
+renderTopLive();
+const btn=$('topLiveBtn');
+assert(!btn.classList.contains('idle'),'有在线同伴 → 不 idle (转圈)');
+assert(!btn.title.includes('没有活动'),'title 报告活着: '+btn.title);
+// 2. 空闲态: 没运行没在线 → idle 灰掉
+awareness.agents[1].online=false;renderTopLive();
+assert(btn.classList.contains('idle'),'无活动 → idle 灰掉');
+// 3. 运行计数: 2 个会话忙碌 → 徽标 2, 转圈恢复
+awareness.agents[1].online=true;busySessions.add('sess-run-1');busySessions.add('sess-run-2');
+renderTopLive();
+assert(!btn.classList.contains('idle'),'有运行中 → 转圈');
+const c=$('topLiveCount');
+assert(!c.hidden&&c.textContent==='2','徽标计数 2: '+c.textContent);
+// 4. 打开菜单: 运行中分区 2 条 + 在线同伴分区 (老缓 offline 不出现)
+toggleTopLive(true);
+assert(!$('topLiveMenu').hidden,'菜单打开');
+const secRun=[...$('topLiveMenu').querySelectorAll('.tl-run-dot')].length;
+const secOn=[...$('topLiveMenu').querySelectorAll('.tl-on-dot')].length;
+assert(secRun===2,'运行中 2 条: '+secRun);
+assert(secOn===1,'在线同伴只列 online 的 1 条 (老缓 offline 被滤): '+secOn);
+assert([...$('topLiveMenu').querySelectorAll('[data-live-aid]')].every(b=>b.dataset.liveAid!=='agent-001'),'自己 (is_current) 不进在线同伴');
+// 5. 点运行中条目 → pickSession 直达
+$('topLiveMenu').querySelector('[data-live-sid="sess-run-1"]').click();
+assert(calls[0][0]==='pickSession'&&calls[0][1]==='sess-run-1','点运行中条目 → pickSession(sess-run-1)');
+assert($('topLiveMenu').hidden,'点击后菜单自动关');
+// 6. 点同伴条目 (带 session_id) → jumpPeer 路由 → pickSession
+toggleTopLive(true);
+$('topLiveMenu').querySelector('[data-live-aid="agent-002"]').click();
+assert(calls[1][0]==='pickSession'&&calls[1][1]==='sess-run-2','点同伴条目 → pickSession(sess-run-2)');
+// 7. 全空 → 空态文案
+busySessions.clear();awareness.agents[1].online=false;
+toggleTopLive(true);
+assert($('topLiveMenu').innerHTML.includes('都在休息'),'全空显示空态文案');
+assert(btn.classList.contains('idle'),'全空按钮 idle');
+// 8. Esc 关菜单
+toggleTopLive(true);document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
+assert($('topLiveMenu').hidden,'Esc 关菜单');
+// 9. 点外部关菜单
+toggleTopLive(true);document.body.click();
+assert($('topLiveMenu').hidden,'点外部关菜单');
+
+/* 截图辅助: 恢复有活动的状态, 打开菜单并改成文档流定位, 便于静态截图看视觉 */
+awareness.agents[1].online=true;busySessions.add('sess-run-1');busySessions.add('sess-run-2');
+renderTopLive();toggleTopLive(true);
+$('topLiveMenu').style.position='static';
+$('topLiveMenu').style.margin='10px 0';
+</script></body></html>

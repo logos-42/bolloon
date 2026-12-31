@@ -785,6 +785,26 @@
   }
   .top-tabs-menu .tt-item:hover{background:rgba(127,127,127,.18)}
   .top-tabs-menu .tt-quit{margin-top:4px;border-top:1px solid var(--line)}
+  /* ── 2026-12-31 (用户: 顶部栏「活着」按钮): 常驻活动灯 —
+     有会话在跑/同伴在线就转圈 + 计数徽标; 空闲时灰掉静止不装忙。
+     点开活动面板: 运行中的会话 + 在线同伴 (最近活动摘要), 点条目直接跳到那条聊天线/那个智能体。 ── */
+  body.desktop3col #topBar .top-live-btn{
+    display:inline-flex;align-items:center;gap:6px;position:relative;
+    background:transparent;border:0;padding:3px 7px;border-radius:6px;cursor:pointer;
+  }
+  body.desktop3col #topBar .top-live-btn:hover,
+  body.desktop3col #topBar .top-live-btn[aria-expanded="true"]{background:rgba(127,127,127,.16)}
+  body.desktop3col #topBar .top-live-btn.idle{opacity:.55}
+  .tl-spin{width:13px;height:13px;border-radius:50%;border:2px solid rgba(127,127,127,.25);border-top-color:var(--accent,#c4d640);display:block;animation:spinRun .9s linear infinite}
+  .top-live-btn.idle .tl-spin{animation:none;border-color:rgba(127,127,127,.3);border-top-color:rgba(127,127,127,.45)}
+  .tl-count{position:absolute;top:-2px;right:-2px;min-width:14px;height:14px;border-radius:7px;background:var(--glow,#e05c5c);color:#1a1300;font-size:9.5px;font-weight:700;line-height:14px;text-align:center;padding:0 3px}
+  .top-tabs-menu .tl-sec{font-size:10.5px;color:var(--muted);padding:4px 10px 2px;letter-spacing:.5px}
+  .top-tabs-menu .tl-run-dot,.top-tabs-menu .tl-on-dot{flex:none;width:7px;height:7px;border-radius:50%;background:var(--glow,#e05c5c)}
+  .top-tabs-menu .tl-on-dot{background:#6dd58c}
+  .top-tabs-menu .tl-txt{min-width:0;flex:1;display:flex;align-items:baseline;gap:6px;overflow:hidden;white-space:nowrap}
+  .top-tabs-menu .tl-txt>span{overflow:hidden;text-overflow:ellipsis}
+  .top-tabs-menu .tl-txt small{color:var(--muted);font-size:11px;flex:none}
+  .top-tabs-menu .tl-empty{padding:10px;font-size:11.5px;color:var(--muted)}
   /* 2026-11-05 (Windows 壳): 顶部提示栏与第一栏一律**不透明**, 边框保持实色;
      Mac 继续用上面的 --glass + blur(20px), 不受影响。
      窗口级透明已经在 Tauri 壳里按平台关掉 (build_main_window)。 */
@@ -1108,6 +1128,8 @@
   <div id="topBar" data-tauri-drag-region="deep">
     <button id="topTabsBtn" class="top-tabs-btn" type="button" aria-haspopup="menu" aria-expanded="false" title="左键打开标签栏：钱包 / 智能体 / 世界 / 群组 / 模型 / 退出">Bolloon <span class="tt-caret" aria-hidden="true">▾</span></button>
     <span class="grow"></span>
+    <!-- 2026-12-31: 「活着」活动灯 — 有会话在跑/同伴在线就转圈, 点开活动面板并可直接跳转 -->
+    <button id="topLiveBtn" class="top-live-btn" type="button" aria-haspopup="menu" aria-expanded="false" title="活动面板"><span class="tl-spin" aria-hidden="true"></span><span class="tl-count" id="topLiveCount" hidden></span></button>
     <button id="dragonSubBtn" class="dragon-btn" title="订阅 Bolloon 更新（帛龙）" aria-label="订阅"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.6 15.2c-3.6-.6-6.2-3.9-5.6-7.5.6-3.6 3.9-6.2 7.5-5.6 2.6.4 4.7 2.2 5.4 4.6"/><path d="M12 8.6c-1.9 0-3.4 1.5-3.4 3.4s1.5 3.4 3.4 3.4 3.4-1.5 3.4-3.4"/><circle cx="18.4" cy="6.2" r="2.4"/><path d="M18.1 3.9c-.2-1.2.3-2.2 1.4-2.7M20.5 4.6c.9-.7 2-.9 3-.5"/><circle cx="19.2" cy="5.8" r=".5" fill="currentColor" stroke="none"/><path d="M16.2 6.9c-1.2-.6-2.2-.6-3.1 0"/></svg></button>
   </div>
   <!-- 2026-11-15: 顶部标签左键弹出的导航（放在拖拽区之外，避免点击被拖窗吞掉） -->
@@ -1119,6 +1141,8 @@
     <button class="tt-item" data-tt="models" type="button" role="menuitem">模型</button>
     <button class="tt-item tt-quit" data-tt="quit" type="button" role="menuitem">退出</button>
   </div>
+  <!-- 2026-12-31: 「活着」活动面板 (内容 renderTopLive 动态重建) -->
+  <div id="topLiveMenu" class="top-tabs-menu" role="menu" hidden></div>
   <aside>
     <div class="side2-grip" id="side2Grip" title="拖拽调整侧栏宽度" aria-label="拖拽调整侧栏宽度"></div>
     <div class="brand">
@@ -1545,7 +1569,7 @@ const sendQueues=new Map(); // sid -> [{text,images}]：busy 时排队，空闲�
 const PRIVATE_INPUT=/-----BEGIN[\s\S]*?PRIVATE KEY-----|\bsk-[A-Za-z0-9_-]{16,}\b|\bgh[pousr]_[A-Za-z0-9]{20,}\b|\bAKIA[0-9A-Z]{16}\b|api[_-]?key\s*[:=]\s*\S{8,}/i;
 const privacyBlocked=(text)=>PRIVATE_INPUT.test(text||'');
 const isBusy=(id)=>{const sid=id||(state&&state.active_session_id);return !!(sid&&busySessions.has(sid));};
-function setBusy(id,on){if(!id)return;if(on)busySessions.add(id);else{busySessions.delete(id);flushQueue(id);}renderSendState();}
+function setBusy(id,on){if(!id)return;if(on)busySessions.add(id);else{busySessions.delete(id);flushQueue(id);}renderSendState();if(typeof renderTopLive==='function')renderTopLive();}
 const queueLen=(id)=>{const sid=id||(state&&state.active_session_id);const q=sid&&sendQueues.get(sid);return q?q.length:0;};
 let _qseq=0;
 const qid=()=>'q'+(++_qseq)+'-'+Date.now().toString(36);
@@ -2207,6 +2231,7 @@ function renderSidebar(){
   $('accountAva').innerHTML=avaHTML(state.profile.avatar,state.profile.did||'me');
   if(state.phone&&state.phone.bound){$('accountDid').textContent=state.phone.phone+' · did:…'+String(state.profile.did).slice(-8);}
   renderSessQuick();
+  renderTopLive();
 }
 /* 2026-12-31 (用户: 右侧需要聊天线的快捷切换): 会话快速切换 ——
    按钮常驻聊天头部右侧 (当前聊天线名), 下拉列出当前智能体的全部会话;
@@ -2241,6 +2266,83 @@ function toggleSessQuick(force){
   menu.hidden=!show;
   if(show)renderSessQuick();
 }
+
+/* ── 2026-12-31 (用户: 顶部栏「活着」按钮): 常驻活动灯 —
+   有会话在跑/同伴在线就转圈+计数; 空闲时灰掉静止 (不装忙)。
+   点开活动面板: 运行中的会话 + 在线同伴 (最近活动摘要), 点条目直接跳到那条聊天线/那个智能体。
+   数据源与同伴动态/在场点同源: busySessions + awareness。 ── */
+function aliveRunning(){
+  return (state.sessions||[]).filter(s=>busySessions&&busySessions.has(s.id));
+}
+function alivePeers(){
+  return (awareness.agents||[]).filter(a=>a.online&&!a.is_current);
+}
+function renderTopLive(){
+  const btn=$('topLiveBtn');if(!btn)return;
+  const run=aliveRunning(),peers=alivePeers();
+  const alive=run.length+peers.length>0;
+  btn.classList.toggle('idle',!alive);
+  btn.title=alive
+    ?`活着：${run.length} 个会话在跑${peers.length?` · ${peers.length} 个同伴在线`:''}（点开看）`
+    :'当前没有活动（点开看）';
+  const c=$('topLiveCount');
+  if(c){c.hidden=!run.length;c.textContent=run.length?String(run.length):'';}
+  const menu=$('topLiveMenu');
+  if(!menu||menu.hidden)return;
+  let html='';
+  if(run.length){
+    html+='<div class="tl-sec">运行中</div>'+run.map(s=>{
+      const ag=(state.agents||[]).find(x=>x.id===s.agent_id);
+      return `<button class="tt-item" data-live-sid="${escapeHTML(s.id)}" type="button" role="menuitem"><span class="tl-run-dot"></span><span class="tl-txt"><span>${escapeHTML(s.title||'新对话')}</span>${ag?`<small>${escapeHTML(ag.name)}</small>`:''}</span></button>`;
+    }).join('');
+  }
+  if(peers.length){
+    html+='<div class="tl-sec">在线同伴</div>'+peers.map(a=>{
+      const last=a.last?`${a.last.ago} · ${String(a.last.summary||'').slice(0,26)}`:'在线';
+      const sid=a.last&&a.last.session_id?` data-live-sid="${escapeHTML(a.last.session_id)}"`:'';
+      return `<button class="tt-item" data-live-aid="${escapeHTML(a.id)}"${sid} type="button" role="menuitem"><span class="tl-on-dot"></span><span class="tl-txt"><span>${escapeHTML(a.name)}</span><small>${escapeHTML(last)}</small></span></button>`;
+    }).join('');
+  }
+  menu.innerHTML=html||'<div class="tl-empty">都在休息 · 没有正在运行的活动</div>';
+}
+function toggleTopLive(force){
+  const btn=$('topLiveBtn'),menu=$('topLiveMenu');
+  if(!btn||!menu)return;
+  const show=(force===undefined)?menu.hidden:!!force;
+  menu.hidden=!show;
+  btn.setAttribute('aria-expanded',show?'true':'false');
+  if(show){
+    renderTopLive();
+    const r=btn.getBoundingClientRect();
+    const mw=menu.offsetWidth||210,mh=menu.offsetHeight||120;
+    let left=r.right-mw,top=r.bottom+6;
+    if(left<8)left=8;
+    if(left+mw>innerWidth-8)left=Math.max(8,innerWidth-mw-8);
+    if(top+mh>innerHeight-8)top=Math.max(8,innerHeight-mh-8);
+    menu.style.left=left+'px';menu.style.top=top+'px';
+  }
+}
+(function initTopLive(){
+  const btn=$('topLiveBtn'),menu=$('topLiveMenu');
+  if(!btn||!menu)return;
+  btn.addEventListener('click',(e)=>{
+    e.preventDefault();e.stopPropagation();
+    toggleTopLive();
+  });
+  document.addEventListener('click',(e)=>{
+    if(!menu.hidden&&!menu.contains(e.target)&&!btn.contains(e.target))toggleTopLive(false);
+  });
+  document.addEventListener('keydown',(e)=>{if(e.key==='Escape'&&!menu.hidden)toggleTopLive(false);});
+  menu.addEventListener('click',(e)=>{
+    const it=e.target.closest('.tt-item');if(!it)return;
+    e.preventDefault();e.stopPropagation();
+    const sid=it.dataset.liveSid,aid=it.dataset.liveAid;
+    toggleTopLive(false);
+    if(sid&&aid){jumpPeer(aid,sid);return;}                 // 同伴最近会话 → 同一跳转路由
+    if(sid){pickSession(sid);return;}                        // 运行中的会话 → 直达
+    if(aid&&(state.agents||[]).some(x=>x.id===aid)){pickAgent(aid);return;}
+  });
+})();
 
 // 同机同伴动态 (2026-12-31): 最近谁干了什么 — 与侧栏在场点同源 (/api/agents/awareness)
 function renderPeerActivity(){
