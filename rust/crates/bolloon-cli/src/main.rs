@@ -2418,6 +2418,7 @@ async fn run_chat(channel: &str, resume: Option<&str>) -> anyhow::Result<()> {
                 }
                 tui::InputOutcome::Line(v) => (v.trim().to_string(), false),
                 tui::InputOutcome::Mouse(key) => {
+                    let draft = chrome.input().to_string();
                     if let tui::select::Key::MousePress { x, y, button: 0 } = key {
                         if let Some(lines) = chrome.fold_click(x, y) {
                             // 仪表切换返回空 vec (浮层在底栏自绘); 折叠面板才打历史区
@@ -2430,6 +2431,10 @@ async fn run_chat(channel: &str, resume: Option<&str>) -> anyhow::Result<()> {
                                 chrome.draw();
                             }
                         }
+                    }
+                    // 点击不应丢掉正在打的草稿: 下一轮 read_compose 以它为初始内容
+                    if !draft.is_empty() {
+                        prefill = draft;
                     }
                     continue;
                 }
@@ -3295,8 +3300,11 @@ async fn send_one(
         first: std::sync::atomic::AtomicBool::new(true),
         interrupted: interrupted.clone(),
     });
+    // TUI 只设工具步数上限; 不设"无进度"硬停止 (3 步就会把正常但慢的
+    // 长流程中断 —— 用户反馈的"harness 无法持续运行"). 需要强制停的用
+    // 配置/上层 StopReason, 不在 TUI 这里把 no-progress 压成 3.
     let kernel = bolloon_agent::kernel_loop::KernelLoop::new(strategy, harness.clone())
-        .with_limits(MAX_TOOL_TURNS, 3)
+        .with_limits(MAX_TOOL_TURNS, u32::MAX)
         .with_config(config_manager.view());
     let obs = CliObserver::new(ui.clone());
     // 任务 ID: 进程内唯一即可 (时间戳+pid), 用来把这次运行钉到配置版本上

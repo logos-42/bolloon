@@ -584,6 +584,22 @@ impl Chrome {
         self.chrome_top().saturating_sub(extra)
     }
 
+    /// 折叠条: `[- 工具调用 (3 步)]  [+ 思考过程 (5 字)]` —— 状态行里可点击
+    fn fold_bar_text(&self) -> String {
+        let t = &self.fold_tools;
+        let h = &self.fold_thought;
+        if t.count() == 0 && h.count() == 0 {
+            return String::new();
+        }
+        let ti = if t.expanded() { "[+]" } else { "[-]" };
+        let hi = if h.expanded() { "[+]" } else { "[-]" };
+        format!(
+            "{ti} 工具调用 ({} 步)  {hi} 思考过程 ({} 字)",
+            t.count(),
+            h.count()
+        )
+    }
+
     /// 运行状态行（输入框上方）: `── ⠋ Thinking · 3.2s · 42 字──────`
     ///
     /// 六点 spinner + 加载内容在这行 (输入框的正上方); 文本与填充横线**不留空格**。
@@ -668,6 +684,20 @@ impl Chrome {
                 }
                 Activity::Note(n) => format!("{C_DIM}{n}{RESET}"),
             },
+        };
+        // 折叠条优先: 保留可点击区; 窄屏可截提示/忙态, 但不截折叠条
+        let folds = self.fold_bar_text();
+        let head = if folds.is_empty() {
+            head
+        } else {
+            let budget = cells.saturating_sub(6);
+            let plain_folds = crate::width::strip_ansi(&folds);
+            let plain_head = crate::width::strip_ansi(&head);
+            if disp_width(&plain_head) + 1 + disp_width(&plain_folds) <= budget {
+                format!("{head} {folds}")
+            } else {
+                format!("{folds} {head}")
+            }
         };
         // 形状 = `── ` + 文本 + ` ` + 填充线; 填充线至少 2 列 ⇒ 文本预算 = cells-6
         let plain = crate::width::strip_ansi(&head);
@@ -1049,7 +1079,7 @@ impl Chrome {
             for key in parse_keys(&bytes) {
                 // 鼠标点击交调用方处理 (切页 / 折叠), 不进 composer
                 if matches!(key, crate::select::Key::MousePress { .. }) {
-                    self.clear();
+                    // 不清底栏/不碰输入缓冲: 由调用方按命中处理; 未命中点击不应丢草稿
                     return InputOutcome::Mouse(key);
                 }
                 let mut repaint = true;
@@ -1458,7 +1488,7 @@ mod tests {
     }
 
     #[test]
-    fn fold_bar_not_in_status_line() {
+    fn fold_bar_in_status_line_is_clickable() {
         let mut c = Chrome::new(30, 100);
         c.fold_tools = crate::fold::FoldGroup::new(
             "工具调用",
@@ -1466,17 +1496,23 @@ mod tests {
             "1s",
             vec!["读文件".into(), "跑命令".into()],
         );
+        c.fold_thought = crate::fold::FoldGroup::new("思考过程", 3, "2s", vec!["先思考".into()]);
         let plain = crate::width::strip_ansi(&c.status_line());
-        assert!(!plain.contains("工具调用"), "折叠栏已移到历史区: {plain:?}");
-        // FoldGroup 自身仍可切换 (供历史区展示)
-        c.fold_tools.toggle();
+        assert!(
+            plain.contains("工具调用") && plain.contains("思考过程"),
+            "折叠条应在状态行: {plain:?}"
+        );
+        let top = c.chrome_top() as u16;
+        let col = plain.find("工具调用").unwrap() as u16 + 2;
+        let lines = c.fold_click(col, top).expect("折叠条应可点击");
         assert!(c.fold_tools.expanded());
+        assert!(!lines.is_empty(), "折叠展开应返回内容");
     }
 
     #[test]
     fn fold_click_ignores_rows_without_fold_bar() {
         let mut c = Chrome::new(30, 100);
-        c.fold_tools = crate::fold::FoldGroup::new("工具调用", 2, "1s", vec![]);
+        c.fold_tools = crate::fold::FoldGroup::new("工具调用", 0, "1s", vec![]);
         let top = c.chrome_top() as u16;
         assert!(c.fold_click(4, top).is_none(), "状态行不含折叠栏, 不误触");
         assert!(!c.fold_tools.expanded());

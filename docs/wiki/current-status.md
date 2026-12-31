@@ -40,7 +40,7 @@ tags: [status, rust-workspace, app-0.7.8, release-gate, world-cards, contributio
 | 好友 / 群组 | 好友「⋯」全套设置、选择式授权（普通/信任/极度信任三档）、群首轮全员并发（上限 20）、中断一次广播全停、流光面板定高、回合沉淀（技能/意图/判断力/记忆） |
 | 世界模式 | 卡片「⋯」9 项、IPFS/IPNS/Web 链接、固定/持续更新、付费 x402 卡片与买方链路、音乐（唱片/歌词跟随）与视频（封面/全屏半屏）卡片、gap 资产卡片、AI 工具 `world_card_publish` |
 | 交互与推荐 | 每次点击 → 记忆/判断力/工作流/信念四件套；点击上下文按「未对话全量 / 对话中洞察过滤」注入；接受/拒绝写状态并反馈推荐引擎 |
-| 贡献与善意 | 贡献积分显示在左下角余额：服务交付 +5（不可自报）、共享 skill +0.5 / 卡片 +0.3；累计只增不减，仅购买增值服务消耗；求助零分也分发；**跨机可验证**用 DID 自带公钥验签。**2026-11-08 起侧栏贡献分徽标与「用贡献分换增值服务」入口已删**（见 `log.md` 当日 `fix(web)` 行）；单位口径见 [unit-design-cp-ep.md](./unit-design-cp-ep.md)（不做币/点，只做不可转让 receipt） |
+| 贡献与善意 | 贡献积分显示在左下角余额：服务交付 +5（不可自报）、共享 skill +0.5 / 卡片 +0.3；累计只增不减，仅购买增值服务消耗；求助零分也分发；**跨机可验证**用 DID 自带公钥验签。**2026-11-08 起侧栏贡献分徽标与「用贡献分换增值服务」入口已删**（见 `log.md` 当日 `fix(web)` 行）；单位口径见 `unit-design-cp-ep`（该页已不存在；口径见 `log.md` 相关记录，不做币/点，只做不可转让 receipt） |
 | 路由与成本 | 真实调用账本 + 任务×成本矩阵 + 影子→真路由（带回退）+ 本地小模型 / Ollama Cloud 登记 + 特化包评测与外溢 |
 | 安全边界 | 好友永远拿不到「本地完全权限」；极度信任档开放 shell 但保留审计/预算/取消；只读指挥走显式工具白名单 |
 | 终端 TUI | AI 循环期间 100ms 全周期重绘（秒表连续）、忙时输入草稿实时上屏 + Enter 排队、提交后输入框立即清空；`/agent` 切换当前智能体，`/did /wallet /ipfs /ipns` 全按它读取且可 copy；`/model` 接全量 200+ 家目录；`/help` 默认只列可用命令 |
@@ -58,6 +58,25 @@ tags: [status, rust-workspace, app-0.7.8, release-gate, world-cards, contributio
 - **智能体获得发邮件能力**：`mail_send`/`mail_sync`/`mail_accounts`/`mail_search`/`mail_read` 五个工具早已注册，但会话装配从不注入 `MailService`（`builtin_harness` 固定传 `None`）⇒ 智能体调 `mail_*` 一律报「未接线」。**现已接线**：默认 harness 启动即 `build_service(&BolloonHome::resolve()).ok()` 注入本机邮件服务，CLI `run_chat` 同步注入（`with_mail`）。`mail_send`/`mail_sync` 是写/联网操作，受 Harness 权限门控（默认不授权，需显式授予或完全访问才真发）；只读工具默认授权。`mail_send` 出于防串号设计仍走 `BolloonHome::resolve()` 对齐当前进程 home，生产进程 home 配好账号即生效。
 - **补 SMTP 密码写入入口**：密码不进 `accounts.json`，存系统凭据后端（键 `mail:<email>`，macOS 钥匙串 / Windows DPAPI / Linux Secret Service）。新增 CLI `/mail password <邮箱> [密码]`（省略密码从 stdin 读一行，不进 shell history）与 Web `POST /api/mail/password`（纳入 `FULL_ACCESS_GATED_PREFIXES` 总闸）。账号元数据仍走 `mail/accounts.json`。护栏不变：单收件人、禁含密码/OTP/私钥/卡号类正文、`check_send_guard` 硬拒。
 - **验证**：`builtin_tools` 新增接线测试（注入后 `mail_accounts` 已接线并返回配置账号）通过；`mail` 模块 41、`builtin_tools` 15 全过；CLI/Web 编译通过。
+
+## 2026-12-23 新增能力（bot gateway）
+
+- 独立 Rust crate `rust/crates/bolloon-gateway`（bin `bolloon-gateway`）：Telegram Bot API 长轮训 →
+  每个 chat 一个串行 worker → 本地 `/api/chat` → 按上限分条回复；`/start /help /new /stop /status /id`。
+- `state.json` 持久化 offset/seen/会话映射/投递账本（pending→attempting→delivered|failed；崩溃时
+  attempting 回 pending 重发，at-least-once，可能重复）。token 只取环境变量/0600 文件，支持 allowlist
+  （空=允许所有，启动告警）。
+- 验证：`cargo test -p bolloon-gateway` 9/9（单测 + mock Bot API/mock `/api/chat` 的 e2e：分条、
+  /status、账本 delivered）、`cargo clippy --all-targets` 0 warning、release build 成功（rustc 1.100.1）。
+  真实 Telegram Bot API 凭据未验证。
+- 2026-12-23 扩容：QQ（WebSocket 网关 + REST 发送，token/appid+client_secret 自动获取、Resume/重连）
+  与微信（iLink 长轮训、context_token、sync_buf 仅整批成功后推进、去重/授权/拒绝）接入同一
+  `Platform` 接口 + dispatcher/ledger；`platform_from_config` 工厂按配置启用。**验证**：`cargo test
+  -p bolloon-gateway` 46 单测（QQ 20 / 微信 18 / 基础 8）+ 1 e2e，clippy 0 warning，release 构建成功；
+  QQ/微信分别用本地 mock WS/iLink 冒烟（Identify/Resume、群/私聊路径、context_token/cursor/去重/拒绝）。
+  真实三平台凭据与线上协议未验证；QQ wss 需 rustls 特性（已配）。
+- 边界：仅纯文本、长轮训/WebSocket、不支持媒体/流式；agent 权限/预算仍走本机 Harness；allowlist 为空时
+  任何人可找到机器人后发消息；xchat 因 E2E 加密/XDK 与账号配对未实现（文档记为下一步）。
 
 ## 当前已知边界（2026-11-08 复核）
 

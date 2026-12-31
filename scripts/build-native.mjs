@@ -27,9 +27,23 @@ const FEATURES = 'diap-backend,dht-backend';
 const want = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 
 const TARGETS = [
+  { triple: 'x86_64-unknown-linux-gnu', file: 'bolloon-native-linux-x64', arch: 'x86_64' },
+  { triple: 'aarch64-unknown-linux-gnu', file: 'bolloon-native-linux-arm64', arch: 'arm64' },
   { triple: 'x86_64-apple-darwin', file: 'bolloon-native-darwin-x64', arch: 'x86_64' },
   { triple: 'aarch64-apple-darwin', file: 'bolloon-native-darwin-arm64', arch: 'arm64' },
 ];
+
+const hostTriple =
+  process.platform === 'linux'
+    ? process.arch === 'arm64'
+      ? 'aarch64-unknown-linux-gnu'
+      : 'x86_64-unknown-linux-gnu'
+    : process.platform === 'darwin'
+      ? process.arch === 'arm64'
+        ? 'aarch64-apple-darwin'
+        : 'x86_64-apple-darwin'
+      : null;
+const hostTarget = TARGETS.find((t) => t.triple === hostTriple);
 
 const checkOnly = process.argv.includes('--check');
 const ti = process.argv.indexOf('--targets');
@@ -58,19 +72,32 @@ if (!checkOnly) {
 }
 
 console.log(`\n=== check (npm ${want}) ===`);
+if (!hostTarget) {
+  console.error(`[FAIL] 无法识别本机 target (${process.platform}/${process.arch}) —— 不要发版`);
+  process.exit(1);
+}
+// 本机 target 必须存在；其它架构若未构建（交叉编译/单平台发版）只告知，不阻断
 for (const t of targets) {
   const p = path.join(BIN, t.file);
   if (!fs.existsSync(p)) {
-    say(false, `${t.file} 存在`, '缺失，先跑 node scripts/build-native.mjs');
+    if (t === hostTarget) {
+      say(false, `${t.file} 存在（本机目标）`, '缺失，先跑 node scripts/build-native.mjs --targets ' + t.triple);
+    } else {
+      console.log(`[SKIP] ${t.file}（非本机目标，未构建 —— 单平台发版）`);
+    }
     continue;
   }
   const size = fs.statSync(p).size;
   say(true, `${t.file} 存在`, `${(size / 1024 / 1024).toFixed(1)} MB`);
 
-  // 架构：用 file(1)；非 macOS 上降级为跳过
+  // 架构：用 file(1)；Linux 的 ELF 输出是 x86-64 / aarch64，需容忍两种写法
   try {
     const desc = execFileSync('file', [p], { encoding: 'utf8' });
-    say(desc.includes(t.arch), `${t.file} Mach-O ${t.arch}`, desc.trim().slice(0, 110));
+    const archOk =
+      t.arch === 'x86_64'
+        ? /x86-64|x86_64/.test(desc)
+        : /aarch64|arm64|ARM64/i.test(desc);
+    say(archOk, `${t.file} 架构 ${t.arch}`, desc.trim().slice(0, 110));
   } catch {
     console.log(`[SKIP] ${t.file} 架构检查（本机无 file 命令）`);
   }
