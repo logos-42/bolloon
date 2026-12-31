@@ -801,6 +801,19 @@
   .tl-label{font-size:11px;color:var(--muted);line-height:1}
   .top-live-btn:not(.idle) .tl-label{display:none}
   .tl-count{position:absolute;top:-2px;right:-2px;min-width:14px;height:14px;border-radius:7px;background:var(--glow,#e05c5c);color:#1a1300;font-size:9.5px;font-weight:700;line-height:14px;text-align:center;padding:0 3px}
+  /* 通知中心 (2026-12-31): 铃铛徽标 + 面板条目 */
+  .notif-btn.has{color:var(--accent,#c4d640)}
+  .nt-item{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:8px}
+  .nt-item:hover{background:var(--panel2,rgba(127,127,127,.12))}
+  .nt-item.jump{cursor:pointer}
+  .nt-ic{flex:none;width:22px;height:22px;display:flex;align-items:center;justify-content:center;border-radius:6px;background:var(--panel2,rgba(127,127,127,.12));font-size:12px}
+  .nt-txt{min-width:0;flex:1}
+  .nt-txt b{display:block;font-size:12px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .nt-txt small{display:block;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .nt-ago{flex:none;font-size:10.5px;color:var(--muted)}
+  /* 主题快速菜单 (2026-12-31): 第一栏主题小圆点点击弹出全量主题, 不再只能循环 */
+  #themeMenu{min-width:170px}
+  #themeMenu .tt-item .th-check{color:var(--accent,#c4d640);margin-left:auto;font-size:11px}
   .top-tabs-menu .tl-sec{font-size:10.5px;color:var(--muted);padding:4px 10px 2px;letter-spacing:.5px}
   .top-tabs-menu .tl-run-dot,.top-tabs-menu .tl-on-dot{flex:none;width:7px;height:7px;border-radius:50%;background:var(--glow,#e05c5c)}
   .top-tabs-menu .tl-on-dot{background:#6dd58c}
@@ -1146,6 +1159,8 @@
   </div>
   <!-- 2026-12-31: 「活着」活动面板 (内容 renderTopLive 动态重建) -->
   <div id="topLiveMenu" class="top-tabs-menu" role="menu" hidden></div>
+  <!-- 2026-12-31: 主题快速菜单 (第一栏主题小圆点弹出, 全量主题可选) -->
+  <div id="themeMenu" class="top-tabs-menu" role="menu" hidden></div>
   <aside>
     <div class="side2-grip" id="side2Grip" title="拖拽调整侧栏宽度" aria-label="拖拽调整侧栏宽度"></div>
     <div class="brand">
@@ -1222,14 +1237,16 @@
       
     </div>
     <div class="side-update"><button id="updateBtn" title="下载更新" style="display:none"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg></button></div>
-    <div class="account" id="account" title="点击绑定手机号 / 查看身份">
+    <div class="account" id="account" title="打开设置（昵称 / 头像 / 登录绑定都在里面）">
       <div class="ava-wrap">
         <div class="ava" id="accountAva"></div>
         <button class="gear" id="settingsBtn" title="设置">⚙</button>
       </div>
       <div class="who"><b id="accountName">用户</b><small id="accountDid">did:…</small></div>
+      <!-- 2026-12-31 (用户): 左下角通知按钮 — 同伴新动态 + 跑完的任务, 点击弹通知中心 -->
+      <button id="notifBtn" class="mini notif-btn" title="通知中心" style="margin-left:auto;position:relative;padding:3px 8px">🔔<span id="notifCount" class="tl-count" hidden></span></button>
       <!-- 2026-10-30 (leo: 网页端没有订阅栏按钮): 额度/订阅入口 (桌面壳在 #topBar, 网页端在这里) -->
-      <button id="payBtn" class="mini" title="额度 / 订阅（按连接的付费路由计费，先充值后使用）" style="margin-left:auto;padding:3px 8px;font-size:11px;white-space:nowrap">额度</button>
+      <button id="payBtn" class="mini" title="额度 / 订阅（按连接的付费路由计费，先充值后使用）" style="padding:3px 8px;font-size:11px;white-space:nowrap">额度</button>
     </div>
   </aside>
   <main>
@@ -1439,13 +1456,17 @@
   <label>头像（自动生成；也可上传图片）</label>
   <div class="avatars" id="avatarPresets"></div>
   <input type="file" id="profileAvatarFile" accept="image/*" style="margin-top:8px" />
-  <label>手机号（DID 签名绑定 · 身份一致才能登录）</label>
-  <div class="row" style="gap:6px;align-items:center">
-    <input id="phoneInput" placeholder="+86 138 0000 0000" style="flex:1" />
-    <button class="mini" id="phoneBindBtn">签名绑定</button>
-    <button class="mini" id="phoneLoginBtn">登录校验</button>
-  </div>
-  <div class="hint" id="phoneStatus" style="color:var(--muted);font-size:12px"></div>
+  <!-- 2026-12-31 (用户: 登录相关折叠进设置): 手机绑定/登录校验默认收起, 未绑定时自动展开 -->
+  <details id="loginFold">
+    <summary style="cursor:pointer;color:var(--muted);font-size:12px;margin:6px 0 2px">登录 / 手机号绑定（点开折叠项）</summary>
+    <label>手机号（DID 签名绑定 · 身份一致才能登录）</label>
+    <div class="row" style="gap:6px;align-items:center">
+      <input id="phoneInput" placeholder="+86 138 0000 0000" style="flex:1" />
+      <button class="mini" id="phoneBindBtn">签名绑定</button>
+      <button class="mini" id="phoneLoginBtn">登录校验</button>
+    </div>
+    <div class="hint" id="phoneStatus" style="color:var(--muted);font-size:12px"></div>
+  </details>
   <div class="settings-links">
     <button id="themeBtn" class="mini" title="主题（点击循环切换）">☾</button>
     <button id="settingsModelBtn" class="mini">模型：<span id="settingsModelLabel">…</span></button>
@@ -1473,6 +1494,13 @@
   </div>
   <div class="hint" id="settingsUpdateStatus"></div>
   <div class="row"><button onclick="document.getElementById('profileDlg').close()">取消</button><button class="primary" id="profileSave">保存</button></div>
+</dialog>
+
+<!-- 通知中心 (2026-12-31): 左下角铃铛弹出的通知面板 -->
+<dialog id="notifDlg">
+  <h3 style="margin:0 0 6px">通知中心</h3>
+  <div id="notifList" style="max-height:420px;overflow:auto;display:flex;flex-direction:column;gap:4px;min-width:300px"></div>
+  <div class="row" style="margin-top:10px"><button onclick="document.getElementById('notifDlg').close()">关闭</button></div>
 </dialog>
 
 <dialog id="modelDlg">
@@ -1572,7 +1600,7 @@ const sendQueues=new Map(); // sid -> [{text,images}]：busy 时排队，空闲�
 const PRIVATE_INPUT=/-----BEGIN[\s\S]*?PRIVATE KEY-----|\bsk-[A-Za-z0-9_-]{16,}\b|\bgh[pousr]_[A-Za-z0-9]{20,}\b|\bAKIA[0-9A-Z]{16}\b|api[_-]?key\s*[:=]\s*\S{8,}/i;
 const privacyBlocked=(text)=>PRIVATE_INPUT.test(text||'');
 const isBusy=(id)=>{const sid=id||(state&&state.active_session_id);return !!(sid&&busySessions.has(sid));};
-function setBusy(id,on){if(!id)return;if(on)busySessions.add(id);else{busySessions.delete(id);flushQueue(id);}renderSendState();if(typeof renderTopLive==='function')renderTopLive();}
+function setBusy(id,on){if(!id)return;if(on)busySessions.add(id);else{busySessions.delete(id);flushQueue(id);}renderSendState();if(typeof renderTopLive==='function')renderTopLive();if(!on&&typeof pushNotif==='function'){const s=(state.sessions||[]).find(x=>x.id===id);pushNotif('✅','任务完成',(s&&s.title)||'新对话',s&&s.agent_id?{aid:s.agent_id,sid:id}:null);}}
 const queueLen=(id)=>{const sid=id||(state&&state.active_session_id);const q=sid&&sendQueues.get(sid);return q?q.length:0;};
 let _qseq=0;
 const qid=()=>'q'+(++_qseq)+'-'+Date.now().toString(36);
@@ -2389,6 +2417,47 @@ async function loadAwareness(){
   try{ const j=await api('/api/agents/awareness'); if(j&&j.agents)awareness=j; }
   catch(_){ /* 拉不到就维持旧值, 不打扰 */ }
   try{ renderSidebar(); }catch(_){/* 渲染失败不影响主流程 */}
+  try{ notifCheckAwareness(); }catch(_){/* 通知 diff 失败不影响主流程 */}
+}
+
+/* ── 通知中心 (2026-12-31, 用户: 左下角通知按钮) —
+   收集同伴动态新增 (感知 SSE 刷新时 diff) + 会话跑完事件; 铃铛带未读徽标, 点击弹面板, 条目可跳转。 ── */
+const notifItems=[], notifSeen=new Set(); let notifUnread=0, notifIntro=false;
+function agoOf(ts){const d=Date.now()-ts;if(d<60e3)return'刚刚';if(d<3600e3)return Math.floor(d/60e3)+' 分钟前';return Math.floor(d/36e5)+' 小时前';}
+function pushNotif(icon,title,body,data){
+  notifItems.unshift({ts:Date.now(),icon,title,body:body||'',data:data||null});
+  if(notifItems.length>50)notifItems.length=50;
+  notifUnread++;renderNotifBtn();
+}
+function renderNotifBtn(){
+  const b=$('notifBtn');if(!b)return;
+  b.classList.toggle('has',notifUnread>0);
+  const c=$('notifCount');if(c){c.hidden=!notifUnread;c.textContent=notifUnread>99?'99+':String(notifUnread);}
+}
+function renderNotifList(){
+  const box=$('notifList');if(!box)return;
+  box.innerHTML=notifItems.length?notifItems.map((n,i)=>`
+    <div class="nt-item${n.data?' jump':''}" data-ni="${i}">
+      <span class="nt-ic">${n.icon}</span>
+      <div class="nt-txt"><b>${escapeHTML(n.title)}</b><small>${escapeHTML(n.body)}</small></div>
+      <span class="nt-ago">${agoOf(n.ts)}</span>
+    </div>`).join(''):'<div class="tl-empty">还没有通知 · 同伴的新动态和跑完的任务会出现在这里</div>';
+  box.querySelectorAll('.nt-item.jump').forEach(el=>el.addEventListener('click',()=>{
+    const n=notifItems[+el.dataset.ni];
+    if(n&&n.data)jumpPeer(n.data.aid,n.data.sid);
+    const dlg=$('notifDlg');if(dlg)dlg.close();
+  }));
+}
+function notifCheckAwareness(){
+  const feed=(awareness.activity||[]).slice().reverse();
+  if(!notifIntro){feed.forEach(e=>notifSeen.add(e.ts_ms));notifIntro=true;return;} // 首载存量不弹
+  feed.forEach(e=>{
+    if(notifSeen.has(e.ts_ms))return;
+    notifSeen.add(e.ts_ms);
+    const ic=({session_reply:'💬',group_turn:'👥',group_terminate:'🏁',tool:'🔧',reach_out:'🌐'})[e.kind]||'🔔';
+    pushNotif(ic,e.agent_name||e.agent_id,String(e.summary||'').slice(0,60),
+      e.session_id?{aid:e.agent_id,sid:e.session_id}:null);
+  });
 }
 
 // 折叠状态 (智能体/会话/群组) —— 点标题切换, 记在本机
@@ -3714,11 +3783,15 @@ function openSettings(){
   $('settingsModelLabel').textContent=(state.settings.provider||'默认')+' / '+(state.settings.model||'default');
   renderSettingsUpdate();
   refreshPhone();
+  // 2026-12-31 (登录折叠进设置): 未绑定手机号时自动展开登录折叠项, 已绑定保持收起
+  const lf=$('loginFold');if(lf)lf.open=!(state.phone&&state.phone.bound);
   document.getElementById('profileDlg').showModal();
 }
 // 左下角用户栏 = 账户设置 (昵称/头像 + 手机号绑定)。以前这里被 openPhoneDlg 覆盖过一次,
 // 结果"设置页"整个够不着 —— 手机号是设置里的一段, 不是另一颗替换掉它的页面。
 $('account').onclick=openSettings;
+// 通知中心 (2026-12-31): 左下角铃铛 — 打开面板清零未读
+$('notifBtn').onclick=(e)=>{e.stopPropagation();notifUnread=0;renderNotifBtn();renderNotifList();$('notifDlg').showModal();};
 $('settingsBtn').onclick=(e)=>{e.stopPropagation();openSettings();};
 $('settingsModelBtn').onclick=()=>{document.getElementById('profileDlg').close();document.getElementById('modelDlg').showModal();loadModelOptions();};
 $('settingsUpdateBtn').onclick=async()=>{
@@ -4712,7 +4785,25 @@ function initDesktopThreeCol() {
   // 第一栏底部全局入口 → relay 到现有按钮, 不重复绑定逻辑
   // 更新: 走与 #updateBtn 同一个 runUpdateFlow (下载→校验→原子替换→重启→reload), 不另写一份
   $('railUpdateBtn').onclick = () => runUpdateFlow();
-  $('railThemeBtn').onclick = (e) => { e.stopPropagation(); $('themeBtn').click(); }; // 黑白切换放进头像: 点角落图标切主题 (不触发打开设置)
+  // 2026-12-31: 主题小圆点改为弹出全量主题菜单 (以前只能循环切换, 16 套主题选起来太累)
+  $('railThemeBtn').onclick = (e) => {
+    e.stopPropagation();
+    const menu=$('themeMenu');if(!menu)return;
+    if(!menu.hidden){menu.hidden=true;return;}
+    menu.innerHTML=THEMES.map(t=>`<button class="tt-item" data-th="${t}" style="justify-content:space-between" type="button">${THEME_LABELS[t]||t}${themePref()===t?'<span class="th-check">✓ 当前</span>':''}</button>`).join('');
+    menu.querySelectorAll('[data-th]').forEach(b=>b.addEventListener('click',(ev)=>{
+      ev.stopPropagation();applyTheme(b.dataset.th);menu.hidden=true;
+    }));
+    const r=$('railThemeBtn').getBoundingClientRect();
+    const mw=menu.offsetWidth||170;
+    menu.style.left=Math.max(8,Math.min(r.right-mw,innerWidth-mw-8))+'px';
+    menu.style.top=Math.min(r.bottom+6,innerHeight-40)+'px';
+    menu.hidden=false;
+  };
+  document.addEventListener('click',(e)=>{
+    const menu=$('themeMenu');
+    if(menu&&!menu.hidden&&!menu.contains(e.target)&&!e.target.closest('#railThemeBtn'))menu.hidden=true;
+  });
   $('railRoomBtn').onclick = () => $('roomBtn').click();
   $('railAva').onclick = (e) => { if (e.target.closest('#railThemeBtn')) return; openSettings(); }; // 点头像=设置, 主题小圆点已单独处理
   const syncRailAva = () => { const img=$('railAvaImg'), src=$('accountAva'); if(img&&src)img.innerHTML=src.innerHTML; };

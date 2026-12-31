@@ -1,0 +1,142 @@
+<!doctype html><html><head><meta charset="utf-8"><title>stage1 fixture</title>
+<style>
+:root{--accent:#c4d640;--glow:#e05c5c;--muted:#8a90a0;--panel2:rgba(127,127,127,.12)}
+body{background:#0d0f14;color:#e8eaf0;font:13px/1.5 -apple-system,sans-serif;padding:14px}
+.mini{background:transparent;border:1px solid #2a2e38;color:inherit;border-radius:6px;padding:3px 8px;cursor:pointer;font:inherit}
+.notif-btn{position:relative}
+.notif-btn.has{color:var(--accent)}
+.tl-count{position:absolute;top:-2px;right:-2px;min-width:14px;height:14px;border-radius:7px;background:var(--glow);color:#1a1300;font-size:9.5px;font-weight:700;line-height:14px;text-align:center;padding:0 3px}
+.top-tabs-menu{position:fixed;z-index:9;min-width:170px;background:#1b1b1b;border:1px solid #2a2e38;border-radius:10px;padding:6px;display:flex;flex-direction:column;gap:2px;font-size:13px}
+.top-tabs-menu[hidden]{display:none}
+.top-tabs-menu .tt-item{display:flex;align-items:center;gap:8px;width:100%;text-align:left;background:transparent;border:0;color:inherit;font:inherit;padding:8px 10px;border-radius:7px;cursor:pointer}
+.top-tabs-menu .tt-item:hover{background:rgba(127,127,127,.18)}
+.th-check{color:var(--accent);margin-left:auto;font-size:11px}
+.nt-item{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:8px}
+.nt-item:hover{background:var(--panel2)}
+.nt-item.jump{cursor:pointer}
+.nt-ic{flex:none;width:22px;height:22px;display:flex;align-items:center;justify-content:center;border-radius:6px;background:var(--panel2);font-size:12px}
+.nt-txt{min-width:0;flex:1}
+.nt-txt b{display:block;font-size:12px;font-weight:500}
+.nt-txt small{display:block;font-size:11px;color:var(--muted)}
+.nt-ago{flex:none;font-size:10.5px;color:var(--muted)}
+.tl-empty{padding:10px;font-size:11.5px;color:var(--muted)}
+#account{display:flex;align-items:center;gap:8px;padding:8px}
+</style></head><body>
+<div id="account"><b>用户</b>
+  <button id="notifBtn" class="mini notif-btn" title="通知中心">🔔<span id="notifCount" class="tl-count" hidden></span></button>
+</div>
+<div id="themeMenu" class="top-tabs-menu" hidden></div>
+<div id="notifList" style="display:flex;flex-direction:column;gap:4px"></div>
+<div id="log"></div>
+<script>
+const $=id=>document.getElementById(id);
+const escapeHTML=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const assert=(c,m)=>{document.body.insertAdjacentHTML('beforeend','<div style="color:'+(c?'#6dd58c':'#e05c5c')+'">'+(c?'PASS':'FAIL')+': '+m+'</div>');};
+const calls=[];
+function jumpPeer(aid,sid){calls.push(['jumpPeer',aid,sid]);}
+const state={sessions:[{id:'s1',agent_id:'a1',title:'修构建'}]};
+let awareness={agents:[],activity:[
+  {ts_ms:101,agent_id:'a1',agent_name:'阿澳',kind:'session_reply',summary:'修完脚本',session_id:'s1'},
+  {ts_ms:100,agent_id:'a2',agent_name:'小宝',kind:'group_turn',summary:'群里汇报'},
+]};
+
+/* 被测真实代码: 通知中心 (与 index.html 逐字一致) */
+const notifItems=[], notifSeen=new Set(); let notifUnread=0, notifIntro=false;
+function agoOf(ts){const d=Date.now()-ts;if(d<60e3)return'刚刚';if(d<3600e3)return Math.floor(d/60e3)+' 分钟前';return Math.floor(d/36e5)+' 小时前';}
+function pushNotif(icon,title,body,data){
+  notifItems.unshift({ts:Date.now(),icon,title,body:body||'',data:data||null});
+  if(notifItems.length>50)notifItems.length=50;
+  notifUnread++;renderNotifBtn();
+}
+function renderNotifBtn(){
+  const b=$('notifBtn');if(!b)return;
+  b.classList.toggle('has',notifUnread>0);
+  const c=$('notifCount');if(c){c.hidden=!notifUnread;c.textContent=notifUnread>99?'99+':String(notifUnread);}
+}
+function renderNotifList(){
+  const box=$('notifList');if(!box)return;
+  box.innerHTML=notifItems.length?notifItems.map((n,i)=>`
+    <div class="nt-item${n.data?' jump':''}" data-ni="${i}">
+      <span class="nt-ic">${n.icon}</span>
+      <div class="nt-txt"><b>${escapeHTML(n.title)}</b><small>${escapeHTML(n.body)}</small></div>
+      <span class="nt-ago">${agoOf(n.ts)}</span>
+    </div>`).join(''):'<div class="tl-empty">还没有通知</div>';
+  box.querySelectorAll('.nt-item.jump').forEach(el=>el.addEventListener('click',()=>{
+    const n=notifItems[+el.dataset.ni];
+    if(n&&n.data)jumpPeer(n.data.aid,n.data.sid);
+  }));
+}
+function notifCheckAwareness(){
+  const feed=(awareness.activity||[]).slice().reverse();
+  if(!notifIntro){feed.forEach(e=>notifSeen.add(e.ts_ms));notifIntro=true;return;}
+  feed.forEach(e=>{
+    if(notifSeen.has(e.ts_ms))return;
+    notifSeen.add(e.ts_ms);
+    const ic=({session_reply:'💬',group_turn:'👥',group_terminate:'🏁',tool:'🔧',reach_out:'🌐'})[e.kind]||'🔔';
+    pushNotif(ic,e.agent_name||e.agent_id,String(e.summary||'').slice(0,60),
+      e.session_id?{aid:e.agent_id,sid:e.session_id}:null);
+  });
+}
+
+/* 断言 1: 首载存量不弹通知 */
+notifCheckAwareness();
+assert(notifItems.length===0&&notifIntro,'首载存量标记 seen 不弹通知');
+assert($('notifBtn').classList.contains('has')===false,'无未读时铃铛不亮');
+/* 断言 2: 新动态来一条 → 未读 1, 内容正确 */
+awareness.activity.unshift({ts_ms:200,agent_id:'a1',agent_name:'阿澳',kind:'session_reply',summary:'又修了一轮',session_id:'s1'});
+notifCheckAwareness();
+assert(notifUnread===1&&$('notifCount').textContent==='1','新动态 → 未读徽标 1');
+assert(notifItems[0].title==='阿澳'&&notifItems[0].body==='又修了一轮','通知标题/摘要正确');
+assert(notifItems[0].data&&notifItems[0].data.sid==='s1','带 session_id 可跳转');
+/* 断言 3: 同一条不重复弹 */
+notifCheckAwareness();
+assert(notifUnread===1,'同一条 ts 不会重复通知');
+/* 断言 4: 面板渲染 + 点击跳转 */
+renderNotifList();
+const jumpEl=document.querySelector('#notifList .nt-item.jump');
+assert(!!jumpEl,'面板渲染可跳转条目');
+jumpEl.click();
+assert(calls[0]&&calls[0][0]==='jumpPeer'&&calls[0][2]==='s1','点通知条目 → jumpPeer(a1,s1)');
+/* 断言 5: 无 session_id 的条目不可点跳转 */
+pushNotif('👥','小宝','群里汇报',null); // 群轮次无 session_id
+renderNotifList();
+const plainEl=document.querySelector('#notifList .nt-item:not(.jump)');
+assert(!!plainEl,'群轮次条目不带跳转');
+
+/* 被测真实代码: 主题菜单 (与 index.html 逐字一致的核心) */
+const THEMES = ["auto", "light", "dark", "github", "catppuccin", "nord", "gruvbox", "dracula", "everforest", "rose-pine", "solarized", "tokyo-night", "kanagawa", "one-dark", "ayu-mirage", "matrix"];
+const THEME_LABELS = { auto: "跟随系统", light: "浅色", dark: "深色", github: "GitHub", catppuccin: "Catppuccin", nord: "Nord", gruvbox: "Gruvbox", dracula: "Dracula", everforest: "Everforest", "rose-pine": "Rose Pine", solarized: "Solarized", "tokyo-night": "Tokyo Night", kanagawa: "Kanagawa", "one-dark": "One Dark", "ayu-mirage": "Ayu Mirage", matrix: "Matrix" };
+let themeCur='dark';
+const themePref=()=>themeCur;
+function applyTheme(t){themeCur=t;}
+const railThemeBtn=document.createElement('button');document.body.appendChild(railThemeBtn);
+railThemeBtn.onclick=(e)=>{
+  e.stopPropagation();
+  const menu=$('themeMenu');if(!menu)return;
+  if(!menu.hidden){menu.hidden=true;return;}
+  menu.innerHTML=THEMES.map(t=>`<button class="tt-item" data-th="${t}" style="justify-content:space-between" type="button">${THEME_LABELS[t]||t}${themePref()===t?'<span class="th-check">✓ 当前</span>':''}</button>`).join('');
+  menu.querySelectorAll('[data-th]').forEach(b=>b.addEventListener('click',(ev)=>{
+    ev.stopPropagation();applyTheme(b.dataset.th);menu.hidden=true;
+  }));
+  menu.hidden=false;
+};
+document.addEventListener('click',(e)=>{
+  const menu=$('themeMenu');
+  if(menu&&!menu.hidden&&!menu.contains(e.target)&&!e.target.closest('#railThemeBtn'))menu.hidden=true;
+});
+/* 断言 6: 主题菜单 16 项全量, 当前项有勾选 */
+railThemeBtn.click();
+const items6=menu6=$('themeMenu').querySelectorAll('[data-th]');
+assert(items6.length===16,'主题菜单 16 项全量');
+assert($('themeMenu').innerHTML.includes('✓ 当前'),'当前主题有勾选标记');
+/* 断言 7: 点选主题生效并关闭 */
+$('themeMenu').querySelector('[data-th="nord"]').click();
+assert(themeCur==='nord','点选主题 → applyTheme(nord)');
+assert($('themeMenu').hidden,'选完菜单自动关');
+/* 断言 8: 点外部关闭 */
+railThemeBtn.click();document.body.click();
+assert($('themeMenu').hidden,'点外部关闭主题菜单');
+/* 断言 9: 未读清零动作 */
+notifUnread=0;renderNotifBtn();
+assert($('notifCount').hidden===true,'未读清零后徽标隐藏');
+</script></body></html>
