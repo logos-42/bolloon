@@ -3496,6 +3496,32 @@ async fn send_one(
     sess.messages = run.messages.into_iter().skip(1).collect();
     let _ = sess.save();
     refresh_status(chrome, sess);
+
+    // 同机同伴感知 (2026-12-31): CLI 回合结束也写活动日志, 与 web 同一份活动面。
+    // 别的智能体 (web/TUI) 的名册就能看到「这个同伴刚刚干了什么」。
+    {
+        let home_root = bolloon_agent::home::BolloonHome::resolve().root().to_path_buf();
+        let aid = sess.agent_id.clone();
+        let aname = bolloon_agent::roster::load_agents(&home_root)
+            .iter()
+            .find(|a| a.id == aid)
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| aid.clone());
+        let summary = sess
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == "assistant")
+            .map(|m| m.content.chars().take(80).collect::<String>())
+            .unwrap_or_default();
+        bolloon_agent::roster::record_activity(
+            &home_root,
+            &aid,
+            &aname,
+            "session_reply",
+            &summary,
+        );
+    }
     Ok(())
 }
 
@@ -3654,6 +3680,16 @@ async fn build_bolloon_system(agent: &str, channel: &str, query: Option<&str>) -
         text.push_str("\n\n");
         text.push_str(&commitments);
     }
+    // 同机同伴感知 (2026-12-31): 名册注入 — 模型天然知道同机还有谁、最近在干什么。
+    // 只有自己时是空串, 不注入噪音; 主动查询用 agents_roster 工具。
+    let roster_block = bolloon_agent::roster::render_roster(
+        &bolloon_agent::home::BolloonHome::resolve().root().to_path_buf(),
+        agent,
+    );
+    if !roster_block.is_empty() {
+        text.push_str("\n\n");
+        text.push_str(&roster_block);
+    }
     text
 }
 
@@ -3728,6 +3764,35 @@ fn build_dashboard(sess: &chat_command::ChatSession) -> tui::DashboardData {
             .collect(),
         mcp,
         skills,
+        // 同机同伴名册 (2026-12-31): 与 web /api/agents/awareness 同一真源, 只显示同伴 (排除自己)
+        peers: {
+            let home_root = bolloon_agent::home::BolloonHome::resolve().root().to_path_buf();
+            let v = bolloon_agent::roster::agents_awareness_json(&home_root, &sess.agent_id);
+            v["agents"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|a| a["is_current"].as_bool() != Some(true))
+                        .map(|a| {
+                            let name = a["name"].as_str().unwrap_or("");
+                            let dot = if a["online"].as_bool() == Some(true) {
+                                "🟢"
+                            } else {
+                                "⚪"
+                            };
+                            match a.get("last") {
+                                Some(l) if l.is_object() => format!(
+                                    "{dot} {name} · {} {}",
+                                    l["ago"].as_str().unwrap_or(""),
+                                    l["summary"].as_str().unwrap_or("")
+                                ),
+                                _ => format!("{dot} {name}"),
+                            }
+                        })
+                        .collect::<Vec<String>>()
+                })
+                .unwrap_or_default()
+        },
         update_status: startup_update_status(
             env!("CARGO_PKG_VERSION"),
             github_latest_version_short(),

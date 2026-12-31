@@ -529,6 +529,18 @@ pub fn spawn_reports(
             // 汇报正文（去掉标记 + 工具调用噪声后）落群：
             // 群里只放人话结论 —— 工具过程属于后台, 前端用阶段流光表达, 不刷群
             let clean = strip_tool_noise(&clean);
+            // 同机同伴感知 (2026-12-31): 群轮次也写活动日志 (web/CLI/TUI 同一份名册活动面)
+            {
+                let summary: String = clean.chars().take(80).collect();
+                let kind = if terminate { "group_terminate" } else { "group_turn" };
+                bolloon_agent::roster::record_activity(
+                    &bolloon_agent::home::BolloonHome::resolve().root().to_path_buf(),
+                    &agent.id,
+                    &agent.name,
+                    kind,
+                    if summary.is_empty() { "群轮次结束" } else { &summary },
+                );
+            }
             if !clean.is_empty() {
                 if let Err(e) =
                     st.groups

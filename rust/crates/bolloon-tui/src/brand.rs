@@ -146,6 +146,9 @@ pub struct DashboardData {
     pub mcp: Vec<String>,
     /// 已学技能名
     pub skills: Vec<String>,
+    /// 同机智能体名册 (2026-12-31 内部同伴感知): 每行一条「🟢 名字 · ago 摘要」;
+    /// 空表示本机只有自己 (不渲染该分区)
+    pub peers: Vec<String>,
     /// 更新状态描述
     pub update_status: String,
 }
@@ -260,6 +263,10 @@ pub fn render_startup_dashboard(d: &DashboardData) -> Vec<String> {
         &d.skills,
         "暂无 (对话中自动蒸馏)",
     ));
+    // 同机同伴 (2026-12-31): 名册 + 最近活动 — 让 TUI 用户与模型同看一张"谁在"的图
+    if !d.peers.is_empty() {
+        right.extend(list_block("Internal Peers", &d.peers, "无"));
+    }
 
     // 垂直居中: 较短的一列在上/下各补一半空行, 使两列视觉同轴
     let rows = left.len().max(right.len());
@@ -318,6 +325,39 @@ mod tests {
     use super::*;
 
     /// 直接渲染 Dashboard (不走 pty, 真实 UTF-8) 验证每行显示宽度恒等于终端宽
+    /// 同机同伴分区 (2026-12-31): peers 非空才渲染 "Internal Peers"; 空则整块不出现
+    #[test]
+    fn peers_block_only_when_nonempty() {
+        crate::width::set_term_size(64, 30);
+        let mk = |peers: Vec<String>| DashboardData {
+            product: "BOLLOON".into(),
+            version: "0.7.14".into(),
+            build: "local".into(),
+            date: "2026-12-31".into(),
+            model: "kimi-k3".into(),
+            dir: "~/chat".into(),
+            session_id: "20261231".into(),
+            tools: vec!["read_file".into()],
+            mcp: vec![],
+            skills: vec![],
+            peers,
+            update_status: "本地构建".into(),
+        };
+        let with = render_startup_dashboard(&mk(vec![
+            "🟢 下冰雹 · 3 分钟前 群里发了一句话".into(),
+            "⚪ 小宝 · 2 小时前 完成一轮回复".into(),
+        ]));
+        let flat = with.join("\n");
+        assert!(flat.contains("Internal Peers"), "有同伴应渲染分区: {flat}");
+        assert!(flat.contains("下冰雹") && flat.contains("小宝"), "应含同伴名");
+        let without = render_startup_dashboard(&mk(vec![]));
+        assert!(
+            !without.join("\n").contains("Internal Peers"),
+            "只有自己时不应渲染分区"
+        );
+        crate::width::clear_term_size();
+    }
+
     #[test]
     fn dashboard_width_is_constant() {
         crate::width::set_term_size(64, 30);
@@ -332,6 +372,7 @@ mod tests {
             tools: vec!["read_file".into(), "shell".into()],
             mcp: vec![],
             skills: vec![],
+            peers: vec![],
             update_status: "本地构建".into(),
         };
         let lines = render_startup_dashboard(&d);
@@ -362,6 +403,7 @@ mod tests {
             tools,
             mcp: vec![],
             skills: vec![],
+            peers: vec![],
             update_status: "本地构建".into(),
         };
         let lines = render_startup_dashboard(&d);

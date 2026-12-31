@@ -206,6 +206,8 @@ pub fn builtin_tool_defs() -> Vec<ToolDef> {
     defs.extend(crate::ipfs_tools::ipfs_tool_defs());
     // 邮件 (2026-11-13): Agent 自主读写邮件; 硬拒在 mail::service, 不靠工具默认值
     defs.extend(crate::mail_tools::mail_tool_defs());
+    // 同机智能体名册 (2026-12-31): 内部同伴感知 — 名册 + 最近活动, 只读默认放行
+    defs.extend(crate::roster::roster_tool_defs());
     defs
 }
 
@@ -308,6 +310,8 @@ impl ToolExecutor for BuiltinExecutor {
             }
             "check_update" => self.updater.execute(call).await,
             "shell" => self.shell.execute(call).await,
+            // 同机同伴感知 (2026-12-31): 只读本地名册与活动日志, 同步执行
+            "agents_roster" => crate::roster::execute_sync(&call),
             "run_scratch_script" => self.scratch.execute(call).await,
             "run_plugin" => self.plugin.execute(call).await,
             "group_invite" | "group_join" | "group_members" | "group_read" | "immune_report"

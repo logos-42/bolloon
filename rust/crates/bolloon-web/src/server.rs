@@ -491,6 +491,8 @@ pub fn app(state: AppState) -> Router {
         .route("/api/share/{token}", get(crate::native::share_json))
         .route("/share/{token}", get(crate::native::share_page))
         .route("/api/agents", post(crate::native::create_agent))
+        // 同机同伴感知 (2026-12-31): 名册 + 最近活动 — 侧栏在场点 / 同伴动态 / TUI dashboard
+        .route("/api/agents/awareness", get(crate::native::agents_awareness))
         .route("/api/agents/update", post(crate::native::update_agent))
         .route("/api/agents/delete", post(crate::native::delete_agent))
         .route("/api/agents/share", post(crate::native::share_agent))

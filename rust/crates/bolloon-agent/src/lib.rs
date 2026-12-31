@@ -57,6 +57,7 @@ pub mod process;
 pub mod profile;
 pub mod prompt;
 pub mod runtime;
+pub mod roster;
 pub mod scratch;
 pub mod scratch_tools;
 pub mod search_tools;

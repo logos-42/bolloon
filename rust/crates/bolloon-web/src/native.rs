@@ -1694,14 +1694,20 @@ pub async fn build_web_system(
             .unwrap_or(false)
     };
     let click_context = crate::world_interact::context_for_prompt(in_conversation);
+    // 同机智能体名册 (2026-12-31): 让模型天然知道「同机还有哪些同伴、最近在干什么」。
+    // 只有自己时是空串, 不注入噪音。工具侧 `agents_roster` 可主动查询。
+    let roster_block =
+        bolloon_agent::roster::render_roster(home.root(), &agent_key);
     let sys = format!(
-        "{}{}{}{}{}{}{}{}{}{}{}",
+        "{}{}{}{}{}{}{}{}{}{}{}{}",
         private_identity_block(agent),
         // 说话风格: 抓重点/说人话 (leo) —— 紧贴身份块, 优先级高于默认身份描述
         STYLE_PROMPT,
         base,
         // 信念与目标: agent 自己写的判断, 每轮现读 (空则不注入)
         commitments_block,
+        // 同机同伴名册 (2026-12-31): 内部智能体互感知 — 谁在、谁最近干了什么
+        roster_block,
         // 主人昵称 + DID + 所属权 (全局事实, 每个智能体都带)
         owner_block,
         // 能力/接口/群规则/资源池 (2026-10-31 leo: 系统提示词和接口权限给到)
@@ -3299,6 +3305,31 @@ async fn remember_turn(
     user_saved: bool,
     stages: &[String],
 ) {
+    // 同机同伴感知 (2026-12-31): 成功回合写活动日志, 让其他智能体/TUI/网页都能看见
+    // 「谁刚刚干了什么」。拿会话的 agent_id (真源), 名字用 who (前端按 agent 显示的名字)。
+    {
+        let fs = st.forge.lock().await;
+        let sid = match session_id {
+            Some(s) => Some(s.to_string()),
+            None => fs.sessions.first().map(|s| s.id.clone()),
+        };
+        if let Some(sid) = sid {
+            if let Some(sess) = fs.sessions.iter().find(|s| s.id == sid) {
+                let aid = sess.agent_id.clone();
+                let aname = who
+                    .map(|w| w.to_string())
+                    .unwrap_or_else(|| aid.clone());
+                let summary: String = reply.chars().take(80).collect();
+                bolloon_agent::roster::record_activity(
+                    &bolloon_agent::home::BolloonHome::resolve().root().to_path_buf(),
+                    &aid,
+                    &aname,
+                    "session_reply",
+                    &summary,
+                );
+            }
+        }
+    }
     let mut msgs = st.messages.lock().await;
     if !user_saved {
         msgs.push(ChatMessageView {
@@ -11049,6 +11080,21 @@ pub fn register_quic_rpc(st: &crate::server::AppState) {
     }
     #[cfg(not(feature = "quic-transport"))]
     let _ = st;
+}
+
+/// GET /api/agents/awareness — 同机智能体名册 + 最近活动 (2026-12-31)
+///
+/// 同机同伴感知的 UI 面: web 侧栏在场点 / 同伴动态、TUI dashboard 同伴块都取这里。
+/// 真源是 native-state.json 的 agents[] 与 agents-activity.jsonl, 只读不写。
+pub async fn agents_awareness(State(st): State<AppState>) -> Json<serde_json::Value> {
+    let current = {
+        let fs = st.forge.lock().await;
+        fs.active_agent_id.clone()
+    };
+    let home = bolloon_agent::home::BolloonHome::resolve()
+        .root()
+        .to_path_buf();
+    Json(bolloon_agent::roster::agents_awareness_json(&home, &current))
 }
 
 /// GET /api/agents/public?did=<来访者> → 本机对好友开放的智能体 (给对端代理面用)
