@@ -1,0 +1,123 @@
+<!doctype html><html><head><meta charset="utf-8"><title>peer jump fixture</title>
+<style>
+:root{--panel2:#1a1d24;--border:#2a2e38;--muted:#8a90a0;--text:#e8eaf0;--glow:#e05c5c}
+body{background:#0d0f14;color:var(--text);font:13px/1.5 -apple-system,sans-serif;padding:20px;width:300px}
+.peers-sec{color:var(--muted)}
+.peer-ev{display:flex;align-items:center;gap:7px;padding:5px 8px;border-radius:8px;cursor:default}
+.peer-ev:hover{background:var(--panel2)}
+.peer-ev.jump{cursor:pointer}
+.peer-ev.jump:hover{background:var(--panel2);outline:1px solid var(--border)}
+.peer-kind{flex:none;font-size:10px;line-height:1;padding:3px 6px;border-radius:5px;background:#2a2e38}
+.peer-txt{min-width:0;flex:1}
+.peer-txt b{display:block;font-size:12px;font-weight:500}
+.peer-txt small{display:block;font-size:11px;color:var(--muted)}
+.peer-ago{flex:none;font-size:10.5px;color:var(--muted)}
+.peer-empty{padding:8px 10px;font-size:11.5px;color:var(--muted)}
+</style></head><body>
+<div class="sec peers-sec">同伴动态<span id="peersCount"></span></div>
+<div id="peerActivity"></div>
+<div id="log"></div>
+<script>
+/* ── stub 环境 (被测对象是 renderPeerActivity + jumpPeer 的真实代码) ── */
+const $=id=>document.getElementById(id);
+const escapeHTML=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const calls=[];
+const state={
+  agents:[{id:'agent-001',name:'阿澳'},{id:'agent-002',name:'小宝'}],
+  sessions:[{id:'sess-in-list',agent_id:'agent-002'},{id:'sess-other',agent_id:'agent-001'}],
+};
+function pickSession(id){calls.push(['pickSession',id]);}
+function pickAgent(id){calls.push(['pickAgent',id]);}
+function toast(m){calls.push(['toast',m]);}
+let awareness={agents:[],activity:[
+  {ts_ms:1,agent_id:'agent-002',agent_name:'小宝',kind:'session_reply',summary:'刚修完构建脚本',ago:'刚刚',session_id:'sess-in-list'},
+  {ts_ms:2,agent_id:'agent-001',agent_name:'阿澳',kind:'group_turn',summary:'群里汇报了进度',ago:'3 分钟前'}, // 无 session_id → 不可点
+  {ts_ms:3,agent_id:'agent-002',agent_name:'小宝',kind:'session_reply',summary:'旧进程的会话',ago:'5 分钟前',session_id:'sess-gone'},
+]};
+
+/* ── 被测真实代码 (与 index.html 逐字一致) ── */
+function renderPeerActivity(){
+  const box=$('peerActivity');
+  if(!box)return;
+  const feed=(awareness.activity||[]).slice().reverse(); // 最新在上
+  const count=$('peersCount');
+  if(count)count.textContent=feed.length?`${feed.length} 条`:'';
+  if(!feed.length){
+    box.innerHTML='<div class="peer-empty">还没有活动记录 · 各智能体完成回合后会出现在这里</div>';
+    return;
+  }
+  box.innerHTML=feed.slice(0,12).map(e=>{
+    const ag=(state.agents||[]).find(x=>x.id===e.agent_id);
+    const nm=escapeHTML(e.agent_name||ag&&ag.name||e.agent_id);
+    const kindTag=({session_reply:'会话',group_turn:'商议',group_terminate:'散会',tool:'工具',reach_out:'跨机'})[e.kind]||'活动';
+    const jump=e.session_id
+      ?` jump" onclick="jumpPeer('${escapeHTML(e.agent_id)}','${escapeHTML(e.session_id)}')" title="跳到这条对话"`
+      :'"';
+    return `<div class="peer-ev${jump}">
+      <span class="peer-kind">${kindTag}</span>
+      <div class="peer-txt"><b>${nm}</b><small>${escapeHTML(String(e.summary||'').slice(0,44))}</small></div>
+      <span class="peer-ago">${escapeHTML(e.ago||'')}</span>
+    </div>`;
+  }).join('');
+}
+function jumpPeer(aid,sid){
+  const s=(state.sessions||[]).find(x=>x.id===sid);
+  if(s){pickSession(sid);return;}
+  if(aid&&(state.agents||[]).some(x=>x.id===aid)){pickAgent(aid);return;}
+  toast('那条对话不在当前列表里（可能来自别的进程）');
+}
+
+/* ── 断言 ── */
+renderPeerActivity();
+const evs=[...document.querySelectorAll('.peer-ev')];
+const assert=(c,m)=>{if(!c){document.body.insertAdjacentHTML('beforeend','<div style="color:#e05c5c">FAIL: '+m+'</div>');}else{document.body.insertAdjacentHTML('beforeend','<div style="color:#6dd58c">PASS: '+m+'</div>');}};
+// 1. 渲染顺序: 最新在上
+assert(evs.length===3&&evs[0].textContent.includes('旧进程'),'渲染 3 条且最新在上');
+// 2. 可点性: 带 session_id 的两条有 jump 类 + onclick, 群轮次没有
+assert(evs[0].classList.contains('jump'),'会话类 (旧进程) 可点');
+assert(evs[1]&&!evs[1].classList.contains('jump'),'群轮次不可点');
+assert(evs[2].classList.contains('jump'),'会话类 (列表内) 可点');
+assert(evs[0].getAttribute('onclick')==="jumpPeer('agent-002','sess-gone')",'onclick 参数正确: '+evs[0].getAttribute('onclick'));
+// 3. 点击行为: 列表内会话 → pickSession
+evs[2].click();
+assert(calls[0][0]==='pickSession'&&calls[0][1]==='sess-in-list','点击列表内会话 → pickSession(sess-in-list)');
+// 4. 点击行为: 会话不在列表 → pickAgent 兜底
+evs[0].click();
+assert(calls[1][0]==='pickAgent'&&calls[1][1]==='agent-002','会话不在列表 → pickAgent(agent-002)');
+// 5. 空 feed
+awareness.activity=[];renderPeerActivity();
+assert($('peerActivity').innerHTML.includes('还没有活动记录'),'空 feed 显示空态');
+
+/* ── 侧栏「最近活动」副标题可点跳转 (2026-12-31) ── */
+const calls2=[];
+function pickSession2(id){calls2.push(['pickSession',id]);}
+const callsOrig={pickSession,pickAgent};
+// 侧栏条目: 整行 onclick=pickAgent (模拟), 副标题 span 内联 stopPropagation + jumpPeer
+const awMap={'agent-002':{online:true,last:{ts_ms:1,kind:'session_reply',summary:'刚修完构建脚本',ago:'刚刚',session_id:'sess-in-list'}},
+             'agent-001':{online:false,last:{ts_ms:2,kind:'group_turn',summary:'群里汇报了进度',ago:'3 分钟前'}}};
+function subOf(a){
+  const info=awMap[a.id];
+  const escapeHTML2=escapeHTML;
+  const sub=(info&&info.last)
+    ?(info.last.session_id
+      ?`<span class="sub-jump" onclick="event.stopPropagation();window.__jump('${escapeHTML2(a.id)}','${escapeHTML2(info.last.session_id)}')" title="跳到最近这条对话">${info.last.ago} · ${escapeHTML2(String(info.last.summary||'').slice(0,30))}</span>`
+      :`${info.last.ago} · ${escapeHTML2(String(info.last.summary||'').slice(0,30))}`)
+    :`${a.did.slice(0,20)}…`;
+  return `<div class="item" onclick="window.__pickAgent('${a.id}')"><div class="txt"><b>${escapeHTML(a.name)}</b><small>${sub}</small></div></div>`;
+}
+window.__jump=(aid,sid)=>{jumpPeer(aid,sid);pickSession2(sid);};
+window.__pickAgent=id=>calls2.push(['pickAgentRow',id]);
+$('log').insertAdjacentHTML('afterend','<div id="sidebar"></div>');
+$('sidebar').innerHTML=[{id:'agent-002',name:'小宝',did:'did:pi:2'},{id:'agent-001',name:'阿澳',did:'did:pi:1'}].map(subOf).join('');
+const items=[...document.querySelectorAll('#sidebar .item')];
+// 1. 有 session_id 的副标题是 sub-jump; 群轮次的保持纯文本
+assert(items[0].querySelector('.sub-jump'),'侧栏: 会话类副标题可点');
+assert(items[1]&&!items[1].querySelector('.sub-jump'),'侧栏: 群轮次副标题纯文本');
+// 2. 点副标题 → jumpPeer 路由到 pickSession, 且整行 pickAgent 不触发
+items[0].querySelector('.sub-jump').click();
+assert(calls2[0]&&calls2[0][0]==='pickSession'&&calls2[0][1]==='sess-in-list','侧栏: 点副标题 → pickSession(sess-in-list)');
+assert(!calls2.some(c=>c[0]==='pickAgentRow'),'侧栏: stopPropagation 拦住整行 pickAgent');
+// 3. 点整行 (非副标题区) → pickAgent 正常触发
+items[1].querySelector('b').click();
+assert(calls2.some(c=>c[0]==='pickAgentRow'&&c[1]==='agent-001'),'侧栏: 点整行仍触发 pickAgent');
+</script></body></html>

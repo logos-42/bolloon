@@ -402,6 +402,9 @@
   .item .txt{min-width:0;flex:1}
   .item .txt b{display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .item .txt small{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+  /* 2026-12-31: 侧栏「最近活动」副标题可点跳转 (有来源会话时) — hover 提示可点, 防误触整行 */
+  .item .txt small .sub-jump{cursor:pointer}
+  .item .txt small .sub-jump:hover{color:var(--text);text-decoration:underline}
   .item .dots{margin-left:auto;padding:0 5px;border:none;background:transparent;color:var(--muted);font-size:16px;line-height:1;border-radius:6px}
   .item .dots:hover{background:var(--active);color:var(--text)}
   .pin{font-size:10px;color:var(--accent);margin-right:4px;vertical-align:1px}
@@ -2173,8 +2176,12 @@ function renderSidebar(){
   $('agents').innerHTML=agentsSorted.map(a=>{
     const info=awMap[a.id];
     const dot=info?`<span class="presence${info.online?' on':''}" title="${info.online?'刚有活动':'空闲'}"></span>`:'';
+    // 2026-12-31: 最近活动副标题可点 → 跳到那条对话 (stopPropagation 防止触发整行 pickAgent);
+    // 没有来源会话 (旧记录/群轮次) 保持纯文本
     const sub=(info&&info.last)
-      ?`${info.last.ago} · ${escapeHTML(String(info.last.summary||'').slice(0,30))}`
+      ?(info.last.session_id
+        ?`<span class="sub-jump" onclick="event.stopPropagation();jumpPeer('${escapeHTML(a.id)}','${escapeHTML(info.last.session_id)}')" title="跳到最近这条对话">${info.last.ago} · ${escapeHTML(String(info.last.summary||'').slice(0,30))}</span>`
+        :`${info.last.ago} · ${escapeHTML(String(info.last.summary||'').slice(0,30))}`)
       :`${a.did.slice(0,20)}…`;
     return `
     <div class="item ${a.id===state.active_agent_id?'active':''}" onclick="pickAgent('${a.id}')">

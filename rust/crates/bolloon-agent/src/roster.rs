@@ -308,12 +308,19 @@ pub fn agents_awareness_json(home: &Path, current_agent_id: &str) -> serde_json:
                 "online": e
                     .map(|e| now.saturating_sub(e.ts_ms) <= PRESENCE_FRESH_MS)
                     .unwrap_or(false),
-                "last": e.map(|e| serde_json::json!({
-                    "ts_ms": e.ts_ms,
-                    "kind": e.kind,
-                    "summary": e.summary,
-                    "ago": human_ago(e.ts_ms, now),
-                })),
+                "last": e.map(|e| {
+                    let mut o = serde_json::json!({
+                        "ts_ms": e.ts_ms,
+                        "kind": e.kind,
+                        "summary": e.summary,
+                        "ago": human_ago(e.ts_ms, now),
+                    });
+                    // session_id 有值才输出 — 侧栏「最近活动」副标题可点跳转的依据
+                    if let Some(sid) = &e.session_id {
+                        o["session_id"] = serde_json::Value::String(sid.clone());
+                    }
+                    o
+                }),
             })
         })
         .collect();
@@ -525,6 +532,8 @@ mod tests {
         assert!(v["activity"].as_array().unwrap().len() >= 1);
         // session_id 透传到 activity 面 (前端点击跳转的依据)
         assert_eq!(v["activity"][0]["session_id"], "sess-x");
+        // agents[].last 同样透传 (侧栏最近活动副标题可点跳转的依据)
+        assert_eq!(agents[1]["last"]["session_id"], "sess-x");
     }
 
     #[test]
