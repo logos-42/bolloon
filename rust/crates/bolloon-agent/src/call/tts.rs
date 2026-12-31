@@ -139,8 +139,12 @@ impl EdgeTts {
         if self.bin.is_absolute() {
             self.bin.exists()
         } else {
-            // 相对名 = 信任 PATH（跑的时候才知道，available 只回答"有配置"）
-            true
+            // 相对名 = 用 which 验证 PATH 上真的有（不推迟到运行时才炸）
+            std::process::Command::new("which")
+                .arg(&self.bin)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
         }
     }
 
@@ -702,6 +706,14 @@ mod tests {
         cfg.provider = Some("edge".into());
         cfg.voice = Some("zh-CN-YunxiNeural".into());
         assert_eq!(cfg.provider.as_deref(), Some("edge"));
+    }
+
+    #[test]
+    fn edge_available_false_for_missing_absolute_bin() {
+        let mut cfg = TtsConfig::default();
+        cfg.provider = Some("edge".into());
+        cfg.bin = Some("/nonexistent/edge-tts-binary".into());
+        assert!(!EdgeTts::from_config(&cfg).available(), "绝对路径不存在必须 false");
     }
 
     #[tokio::test]

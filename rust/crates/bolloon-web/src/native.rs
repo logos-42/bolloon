@@ -9635,26 +9635,66 @@ pub(crate) async fn agent_reach_out_cron(st: &AppState) -> Option<serde_json::Va
                 .collect()
         })
         .unwrap_or_default();
-    if allow.is_empty() {
-        tracing::info!("reach-out 自主模式开启但白名单为空: 不挑人, 不出手 (fail-closed)");
-        return None;
-    }
-    // 只挑是本机好友的候选, 按名单顺序取第一个可用的; 都不是 ⇒ 不动
-    let mut to_did: Option<String> = None;
-    for c in &allow {
-        if is_local_friend(st, c).await {
-            to_did = Some(c.clone());
-            break;
+    // 候选集: 白名单优先; 白名单空且 FROM_DHT=1 时回落"本机好友里挑当前可达的"
+    let picked: Option<String> = if !allow.is_empty() {
+        // 只挑是本机好友的候选, 按名单顺序取第一个可用的; 都不是 ⇒ 不动
+        let mut picked = None;
+        for c in &allow {
+            if is_local_friend(st, c).await {
+                picked = Some(c.clone());
+                break;
+            }
+            tracing::info!(candidate = %c, "reach-out 白名单候选不是本机好友, 跳过");
         }
-        tracing::info!(candidate = %c, "reach-out 白名单候选不是本机好友, 跳过");
-    }
-    let to_did = to_did?;
+        picked
+    } else {
+        let from_dht = std::env::var("BOLLOON_REACH_OUT_FROM_DHT")
+            .map(|v| v.trim() == "1")
+            .unwrap_or(false);
+        if !from_dht {
+            tracing::info!("reach-out 自主模式开启但白名单为空且 FROM_DHT 未开: 不挑人, 不出手 (fail-closed)");
+            None
+        } else {
+            pick_reachable_friend(st).await
+        }
+    };
+    let to_did = picked?;
     // intent: 显式配置优先, 否则按近期真实进展动态拼 (全部来自 cron_stats 的记录, 不编造)
     let intent = match pinned_intent {
         Some(i) if !i.trim().is_empty() => i,
         _ => recent_progress_intent(st).await,
     };
     Some(agent_reach_out_core(st, &agent_id, &to_did, &remote_agent, &intent).await)
+}
+
+/// R3 (2027-01-01): 从本机好友（排除黑名单）里挑第一位**当前经 gossip / Kademlia DHT /
+/// 边缘目录可发现**的 —— 可发现 = 记录现在查得到 ⇒ 通道大概率活着。每轮最多探 8 位
+/// （发现查询有 IO 开销）。fail-closed 不变量：非好友永远不在候选集里。
+async fn pick_reachable_friend(st: &AppState) -> Option<String> {
+    let candidates: Vec<String> = {
+        let fs = st.forge.lock().await;
+        fs.friends
+            .friends()
+            .iter()
+            .filter(|d| !fs.friends_blocked.iter().any(|b| b == *d))
+            .cloned()
+            .collect()
+    };
+    if candidates.is_empty() {
+        tracing::info!("reach-out FROM_DHT: 本机没有好友, 不出手");
+        return None;
+    }
+    for did in candidates.iter().take(8) {
+        if discover_by(st, "did", did).await.is_some() {
+            tracing::info!(did = %did, "reach-out FROM_DHT: 挑中当前可发现的好友");
+            return Some(did.clone());
+        }
+    }
+    tracing::info!(
+        checked = candidates.len().min(8),
+        "reach-out FROM_DHT: 没有当前可发现的好友, 本轮不出手"
+    );
+    None
 }
 
 /// A2: reach-out 意图 = 近期真实进展摘要 (自省结论 / 信念推进中的目标 / 自动补的技能数)。
@@ -11573,6 +11613,69 @@ pub async fn routines_delete(State(st): State<AppState>, Json(req): Json<serde_j
 }
 
 /// tick 到期派发: 例行任务 → 找智能体/会话 → 跑一轮提示词 → 落账 (2026-12-31)
+/// R2 (2027-01-01): 例行任务派发前的一次**自主取舍** —— 让模型按当前信念 / 活目标 /
+/// 近期进展, 把静态 prompt 改写成这一轮真正值得执行的指令; 模型认为本轮不值得跑就 SKIP。
+/// 失败 / 没模型 / 开关关 ⇒ 原样派发 (静态行为兜底, 例行任务不因模型故障停摆)。
+/// `BOLLOON_ROUTINE_AUTONOMY=0` 可整体关闭。
+enum RoutineRefine {
+    Refined(String),
+    Skip(String),
+    Original,
+}
+
+async fn routine_autonomous_refine(st: &AppState, r: &RoutineTask) -> RoutineRefine {
+    if std::env::var("BOLLOON_ROUTINE_AUTONOMY")
+        .map(|v| v.trim() == "0")
+        .unwrap_or(false)
+    {
+        return RoutineRefine::Original;
+    }
+    // 事实全是本机真数据: 信念 / 目标 / 最近一轮主动性结论
+    let store = bolloon_agent::belief_tools::load_store();
+    let beliefs = store
+        .live_beliefs()
+        .iter()
+        .take(5)
+        .map(|b| b.statement.clone())
+        .collect::<Vec<_>>()
+        .join(";");
+    let (goal, reflection) = {
+        let s = st.cron_stats.lock().await;
+        (s.initiative_goal_last.clone(), s.initiative_reflection_last.clone())
+    };
+    let system = "你是智能体的自主决策层。用户为智能体配了一条例行任务。请根据当前信念与近期进展判断这一轮怎么跑:\
+        值得跑就输出改写后的本轮指令(纯文本, 不超过 300 字, 只输出指令本身); 本轮不值得跑(没有新进展/与当前信念无关)就只输出一行 `SKIP: <原因>`。\
+        不要解释, 不要加引号, 不要输出其他内容。".to_string();
+    let ask = format!(
+        "例行任务[{name}]的固定指令:{prompt}\n\n当前活信念:{beliefs}\n最近主动性:{goal}\n最新自省:{reflection}\n\n这一轮怎么跑?",
+        name = r.name,
+        prompt = r.prompt,
+    );
+    let messages = vec![ChatMessage {
+        role: "user".into(),
+        content: ask,
+        name: None,
+        tool_call_id: None,
+        tool_calls: None,
+        images: vec![],
+        reasoning_content: None,
+    }];
+    match call_model_metered(st, &system, messages, None).await {
+        Ok(s) => {
+            let t = s.trim();
+            if t.is_empty() {
+                return RoutineRefine::Original;
+            }
+            if let Some(rest) = t.strip_prefix("SKIP") {
+                let why = rest.trim_start_matches(|c| c == ':' || c == '：').trim();
+                return RoutineRefine::Skip(if why.is_empty() { "模型未给原因".into() } else { why.chars().take(120).collect() });
+            }
+            RoutineRefine::Refined(t.chars().take(600).collect())
+        }
+        Err(_) => RoutineRefine::Original, // 模型不可用 ⇒ 静态兜底
+    }
+}
+
 pub async fn routines_dispatch(st: &AppState, ids: &[String]) {
     for raw in ids {
         let Some(id) = raw.strip_prefix("routine-") else { continue };
@@ -11600,8 +11703,24 @@ pub async fn routines_dispatch(st: &AppState, ids: &[String]) {
             continue;
         }
         let agent = agent_by_id(st, Some(&agent_id)).await;
+        // R2: 派发前先让模型自主取舍一轮 (可改写可跳过; 失败回落原 prompt)
+        let prompt = match routine_autonomous_refine(st, &r).await {
+            RoutineRefine::Refined(p) => p,
+            RoutineRefine::Skip(why) => {
+                tracing::info!(routine = %r.name, why = %why, "例行任务: 模型自主判断本轮跳过");
+                // 跳过也如实落账: 这轮算"做过了" (避免下一轮反复重试), 结果记跳过原因
+                let mut rs = load_routines();
+                if let Some(x) = rs.iter_mut().find(|x| x.id == id) {
+                    x.last_run_ms = Some(now);
+                    x.last_result = format!("自主跳过: {why}");
+                }
+                let _ = save_routines(&rs);
+                continue;
+            }
+            RoutineRefine::Original => r.prompt.clone(),
+        };
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let reply = match reply_with_agent_stages(st, &r.prompt, agent.as_ref(), &sid, None, cancel).await {
+        let reply = match reply_with_agent_stages(st, &prompt, agent.as_ref(), &sid, None, cancel).await {
             Ok(r) => r,
             Err(e) => e,
         };
@@ -11609,7 +11728,7 @@ pub async fn routines_dispatch(st: &AppState, ids: &[String]) {
             let run_stages = st.chat_runs.stages_of(&sid);
             remember_turn(
                 st,
-                &format!("[例行任务: {}] {}", r.name, r.prompt),
+                &format!("[例行任务: {}] {}", r.name, prompt),
                 &reply,
                 agent.as_ref().map(|a| a.name.as_str()),
                 Some(&sid),

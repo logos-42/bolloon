@@ -1582,6 +1582,17 @@ pub async fn serve_on(state: AppState, listener: tokio::net::TcpListener) -> any
                 if world_due {
                     skills_authored = author_skills_from_intents(&st, now, 10).await;
                     tracing::info!(n = skills_authored, "世界主动补能力: 本轮自动入库 skills");
+                    // R1 (2027-01-01): 补能力不再是纯"内功" —— 真写进了新技能才对外说一声,
+                    // 写进用户可见流 (主动通道, 同 A1); 一条都没有就不发, 不伪造主动性。
+                    if skills_authored > 0 {
+                        crate::native::push_initiative_note(
+                            &st,
+                            &format!(
+                                "【主动补能力】这轮按你的活跃意图差距新写了 {skills_authored} 个技能入库, 下次遇到同类请求会直接用上。"
+                            ),
+                        )
+                        .await;
+                    }
                 }
                 // 空闲主动性 (精神层承诺的"用户不在也往前推"): 判定是纯函数
                 // (bolloon_agent::initiative::decide), 这里只负责"到点问一次、该动就复用
@@ -5327,8 +5338,17 @@ mod route_tests {
             "候选全不是本机好友 ⇒ 不出手"
         );
 
+        // R3: FROM_DHT 开启 + 白名单空 + 本机无好友 ⇒ 依然不出手 (候选集只可能是好友)
+        unsafe { std::env::remove_var("BOLLOON_REACH_OUT_ALLOWLIST") };
+        unsafe { std::env::set_var("BOLLOON_REACH_OUT_FROM_DHT", "1") };
+        assert!(
+            crate::native::agent_reach_out_cron(&state).await.is_none(),
+            "FROM_DHT 模式下没有好友 ⇒ 不出手"
+        );
+
         unsafe { std::env::remove_var("BOLLOON_AGENT_REACH_OUT") };
         unsafe { std::env::remove_var("BOLLOON_REACH_OUT_ALLOWLIST") };
+        unsafe { std::env::remove_var("BOLLOON_REACH_OUT_FROM_DHT") };
         let _ = std::fs::remove_dir_all(&home);
     }
 
