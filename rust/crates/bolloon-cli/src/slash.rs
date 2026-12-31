@@ -518,8 +518,8 @@ const RAW: &[Spec] = &[
         "/voice",
         C_CONFIG,
         "/voice [on|off|tts|status]",
-        "语音模式",
-        Na(R_VOICE),
+        "语音模式 (TTS 已接通: /voice tts <文本>)",
+        Ready,
     ),
     s(
         "/wake",
@@ -1306,7 +1306,7 @@ mod tests {
         let ready = specs().iter().filter(|s| s.status.is_ready()).count();
         // 含别名 (别名继承本体状态), 所以这个数 > "真命令数"
         assert_eq!(
-            ready, 70,
+            ready, 71,
             "Ready 命令数变了: {ready} (改了就在这里同步口径)"
         );
     }

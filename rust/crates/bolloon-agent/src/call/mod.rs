@@ -17,6 +17,7 @@ pub mod service;
 pub mod state;
 /// Twilio Media Streams 协议编解码（只做形状，无 WebSocket 客户端）
 pub mod twilio;
+pub mod tts;
 pub mod voice;
 
 use std::time::Duration;

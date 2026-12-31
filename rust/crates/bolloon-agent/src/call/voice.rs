@@ -174,6 +174,11 @@ impl MacSayTts {
         self
     }
 
+    pub fn with_voice(mut self, voice: String) -> Self {
+        self.voice = Some(voice);
+        self
+    }
+
     pub fn available() -> bool {
         cfg!(target_os = "macos") && PathBuf::from("/usr/bin/say").exists()
     }

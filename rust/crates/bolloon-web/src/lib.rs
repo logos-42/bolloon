@@ -50,6 +50,7 @@ pub mod sync_snapshot;
 pub mod specialize;
 /// QUIC/DIAP 交流历史 (去中心化通道留痕)
 pub mod transport_history;
+pub mod tts;
 pub mod updater;
 /// DID 真人验证门（个人发币前置）
 pub mod verify;

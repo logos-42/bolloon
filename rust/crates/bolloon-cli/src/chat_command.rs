@@ -1279,6 +1279,7 @@ impl ChatSession {
             "/rollback" => Cmd::Say(self.rollback_cmd(args)),
             // ── 技能 ──
             "/skills" => Cmd::Say(skills_lines(&self.skills_path())),
+            "/voice" => Cmd::Say(self.voice_cmd(args).await),
             // 注册表里标了 Ready 但这里没接 ⇒ 明确报错 (宁可红, 不假装)
             other => Cmd::Say(vec![format!(
                 "✗ {other} 标了可用但没接实现 (这是 bug, 请报)"
@@ -1374,6 +1375,73 @@ impl ChatSession {
                     self.queue.len(),
                     head(t, 50)
                 )]
+            }
+        }
+    }
+
+    /// /voice [status|tts <文本>] — status 看 provider；tts 真合成落 WAV。
+    /// on/off（语音输入/唤醒词）诚实回答：CLI 无麦克风采集，未接通。
+    async fn voice_cmd(&self, args: &str) -> Vec<String> {
+        use bolloon_agent::call::tts::{resolve_tts, TtsConfig};
+
+        let t = args.trim();
+        let (sub, rest) = match t.split_once(' ') {
+            Some((a, b)) => (a.trim(), b.trim()),
+            None => (t, ""),
+        };
+        match sub {
+            "tts" if !rest.is_empty() => {
+                let cfg = TtsConfig::load();
+                let tts = match resolve_tts(&cfg) {
+                    Ok(t) => t,
+                    Err(e) => return vec![format!("✗ TTS 不可用: {e}")],
+                };
+                let provider = tts.name().to_string();
+                let t0 = std::time::Instant::now();
+                let pcm = match tts.synthesize(rest).await {
+                    Ok(p) => p,
+                    Err(e) => return vec![format!("✗ 合成失败 ({provider}): {e}")],
+                };
+                let dir = std::env::var("HOME")
+                    .map(|h| std::path::PathBuf::from(h).join(".bolloon/voice-out"))
+                    .unwrap_or_else(|_| std::path::PathBuf::from(".bolloon/voice-out"));
+                if let Err(e) = std::fs::create_dir_all(&dir) {
+                    return vec![format!("✗ 建输出目录失败: {e}")];
+                }
+                let file = dir.join(format!(
+                    "tts-{}.wav",
+                    chrono::Utc::now().timestamp_millis()
+                ));
+                match std::fs::write(&file, bolloon_agent::call::audio::encode_wav(&pcm)) {
+                    Ok(()) => vec![format!(
+                        "✓ [{}] {}ms → {} ({}ms 音频)",
+                        provider,
+                        t0.elapsed().as_millis(),
+                        file.display(),
+                        pcm.duration_ms()
+                    )],
+                    Err(e) => vec![format!("✗ 写 WAV 失败: {e}")],
+                }
+            }
+            "tts" => vec!["用法: /voice tts <要合成的文本>".to_string()],
+            "on" | "off" => vec![
+                "语音输入（ASR/唤醒词）在 CLI 未接通：无麦克风采集链路。".to_string(),
+                "TTS 输出已可用：/voice tts <文本>，web 端点 POST /api/tts。".to_string(),
+            ],
+            _ => {
+                let cfg = TtsConfig::load();
+                let configured = cfg.provider.clone().unwrap_or_else(|| "auto".into());
+                let resolved = resolve_tts(&cfg)
+                    .map(|t| t.name().to_string())
+                    .unwrap_or_else(|e| format!("不可用 ({e})"));
+                vec![
+                    "语音状态:".into(),
+                    format!("  provider 配置: {configured}"),
+                    format!("  当前生效: {resolved}"),
+                    "  配置: ~/.bolloon/tts.json (provider/voice/bin/command)".into(),
+                    "  环境变量: BOLLOON_TTS_PROVIDER / BIN / VOICE / COMMAND".into(),
+                    "  用法: /voice tts <文本> 合成 WAV 到 ~/.bolloon/voice-out/".into(),
+                ]
             }
         }
     }
@@ -3918,6 +3986,55 @@ mod tests {
     async fn run(s: &mut ChatSession, cmd: &str, args: &str) -> Cmd {
         let c = ctx(s);
         s.exec(&c, slash::find(cmd).unwrap(), args).await
+    }
+
+    /// `/voice` 真分发：status 报 provider；on/off 诚实说语音输入未接通；
+    /// tts 真合成落 WAV（provider 缺失时诚实报错，不伪造）。
+    #[tokio::test]
+    async fn voice_status_and_tts_real_dispatch() {
+        let mut s = sess();
+        match run(&mut s, "/voice", "status").await {
+            Cmd::Say(lines) => {
+                let joined = lines.join("\n");
+                assert!(joined.contains("语音状态"), "{joined}");
+                assert!(joined.contains("当前生效"), "{joined}");
+            }
+            other => panic!("status 应返回 Say: {other:?}"),
+        }
+        match run(&mut s, "/voice", "off").await {
+            Cmd::Say(lines) => {
+                assert!(
+                    lines.join(" ").contains("未接通"),
+                    "on/off 必须诚实说明语音输入未接通: {lines:?}"
+                );
+            }
+            other => panic!("off 应返回 Say: {other:?}"),
+        }
+        match run(&mut s, "/voice", "tts cli 分发测试").await {
+            Cmd::Say(lines) => {
+                let joined = lines.join(" ");
+                if joined.contains("✓") {
+                    // 真合成：从输出里抠出 WAV 路径并验证落盘
+                    let path = joined
+                        .split("→")
+                        .nth(1)
+                        .and_then(|s| s.trim().split(' ').next())
+                        .unwrap_or("");
+                    assert!(
+                        !path.is_empty() && std::path::Path::new(path).exists(),
+                        "WAV 应落盘: {joined}"
+                    );
+                    let _ = std::fs::remove_file(path);
+                } else {
+                    assert!(
+                        joined.contains("✗") && joined.contains("TTS"),
+                        "无 provider 时必须诚实报错: {joined}"
+                    );
+                }
+            }
+            other => panic!("tts 应返回 Say: {other:?}"),
+        }
+        cleanup(&s);
     }
 
     /// `/new` 真的换 ID 并清消息; 落盘能读回
