@@ -125,3 +125,6 @@ android/app/src/main/res/xml/config.xml
 
 # cargo vendor 离线依赖 (2026-12-31 A100 服务器离线构建用, 121M, 不入 git)
 rust/vendor/
+
+# 项目本地 cargo 配置 (vendor 指向 rust/vendor, 各环境自建不入 git)
+rust/.cargo/
