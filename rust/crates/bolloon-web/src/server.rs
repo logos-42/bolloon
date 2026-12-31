@@ -494,6 +494,18 @@ pub fn app(state: AppState) -> Router {
         // 同机同伴感知 (2026-12-31): 名册 + 最近活动 — 侧栏在场点 / 同伴动态 / TUI dashboard
         .route("/api/agents/awareness", get(crate::native::agents_awareness))
         .route("/api/agents/events", get(crate::native::agents_events))
+        // 连接与工具面板 (2026-12-31): 内置工具清单 + MCP 配置 (看与配, 门禁仍在 Harness)
+        .route("/api/agent/tools", get(crate::native::agent_tools))
+        .route("/api/agent/mcp", get(crate::native::agent_mcp_list))
+        .route("/api/agent/mcp", post(crate::native::agent_mcp_add))
+        // 例行任务 (2026-12-31): 持久化 routines.json, 调度复用 kernel CronScheduler
+        .route("/api/routines", get(crate::native::routines_list))
+        .route("/api/routines", post(crate::native::routines_add))
+        .route("/api/routines/update", post(crate::native::routines_update))
+        .route("/api/routines/delete", post(crate::native::routines_delete))
+        // 智能体侧栏拖拽排序 (2026-12-31)
+        .route("/api/agents/order", get(crate::native::get_agent_order))
+        .route("/api/agents/order", post(crate::native::set_agent_order))
         .route("/api/agents/update", post(crate::native::update_agent))
         .route("/api/agents/delete", post(crate::native::delete_agent))
         .route("/api/agents/share", post(crate::native::share_agent))
@@ -1383,6 +1395,8 @@ pub async fn serve_on(state: AppState, listener: tokio::net::TcpListener) -> any
     {
         let st = state.clone();
         tokio::spawn(async move {
+            // 2026-12-31 (例行任务): 启动时把持久化的 routines.json 注册进调度器
+            crate::native::routines_register_startup(&st).await;
             {
                 let mut c = st.cron.lock().await;
                 c.recover_stale_locks(); // 崩溃恢复: 清上次残留的运行锁
@@ -1438,7 +1452,7 @@ pub async fn serve_on(state: AppState, listener: tokio::net::TcpListener) -> any
                 tokio::time::sleep(std::time::Duration::from_secs(30)).await;
                 let now = chrono::Utc::now().timestamp_millis() as u64;
                 let minute = ((now / 60_000) % 1440) as u16;
-                let (due, swept, portal_due, world_due, world_watch_due, idle_due, reach_due) = {
+                let (due, swept, portal_due, world_due, world_watch_due, idle_due, reach_due, routine_due) = {
                     let mut c = st.cron.lock().await;
                     let due = c.due_tasks(now, minute);
                     // 这里只走"拿锁→放锁"记账, 真正执行在锁外 (见下面的各 due 分支),
@@ -1448,6 +1462,7 @@ pub async fn serve_on(state: AppState, listener: tokio::net::TcpListener) -> any
                     let mut world_watch_due = false;
                     let mut idle_due = false;
                     let mut reach_due = false;
+                    let mut routine_due: Vec<String> = Vec::new();
                     for id in &due {
                         if c.begin(id, now) {
                             match id.as_str() {
@@ -1456,7 +1471,12 @@ pub async fn serve_on(state: AppState, listener: tokio::net::TcpListener) -> any
                                 "world-watch" => world_watch_due = true,
                                 "idle-initiative" => idle_due = true,
                                 "agent-reach-out" => reach_due = true,
-                                _ => {}
+                                _ => {
+                                    // 2026-12-31 (例行任务): routine-* 到期, 锁外派发
+                                    if id.starts_with("routine-") {
+                                        routine_due.push(id.clone());
+                                    }
+                                }
                             }
                             c.finish(id);
                         }
@@ -1470,8 +1490,12 @@ pub async fn serve_on(state: AppState, listener: tokio::net::TcpListener) -> any
                         world_watch_due,
                         idle_due,
                         reach_due,
+                        routine_due,
                     )
                 };
+                if !routine_due.is_empty() {
+                    crate::native::routines_dispatch(&st, &routine_due).await;
+                }
                 if reach_due {
                     if let Some(r) = crate::native::agent_reach_out_cron(&st).await {
                         tracing::info!(

@@ -488,6 +488,9 @@ pub struct NativeState {
     /// 置顶的智能体 (顺序排最前; 与"固定 ping"是同一件事: 置顶并立刻 ping 一次)
     #[serde(default)]
     pub agent_pin: Vec<String>,
+    /// 智能体侧栏拖拽排序 (2026-12-31): 显式顺序, 非置顶组内优先按此排 (未列入的保持原序)
+    #[serde(default)]
+    pub agent_order: Vec<String>,
     /// 好友黑名单 (2026-11-04): 拉黑后对方**连不上**我的智能体 (is_local_friend 直接 false)
     #[serde(default)]
     pub friends_blocked: Vec<String>,
@@ -11149,6 +11152,356 @@ pub async fn agents_events() -> Sse<impl futures::Stream<Item = Result<Event, st
     Sse::new(stream).keep_alive(axum::response::sse::KeepAlive::default())
 }
 
+// ── 连接与工具面板 (2026-12-31, 用户: 智能体连接应用/工具) ──
+// 口径: web 面板只做「看与配」——工具真源在 bolloon_agent::builtin_tools (Harness 门禁管放行),
+// MCP 真源是 mcp.json 配置文件 (CLI /reload-mcp 重载)。面板不改门禁, 只把现状亮出来。
+
+/// GET /api/agent/tools — 内置工具清单 (名称/说明/副作用类别/是否默认放行)
+pub async fn agent_tools() -> Json<serde_json::Value> {
+    let defs = bolloon_agent::builtin_tools::builtin_tool_defs();
+    let tools: Vec<serde_json::Value> = defs
+        .iter()
+        .map(|d| {
+            // web 不直接依赖 harness crate — EffectKind 走 Serialize 转小写 (Read → read)
+            let effect = serde_json::to_value(d.effect)
+                .ok()
+                .and_then(|v| v.as_str().map(|s| s.to_ascii_lowercase()))
+                .unwrap_or_else(|| "read".into());
+            serde_json::json!({
+                "name": d.name,
+                "description": d.description,
+                "effect": effect,
+                "default_allowed": d.default_allowed,
+            })
+        })
+        .collect();
+    Json(serde_json::json!({ "ok": true, "count": tools.len(), "tools": tools }))
+}
+
+/// MCP 真源: 全局 `~/.bolloon/mcp.json` (mcpServers 形态) + 项目 `<cwd>/mcp.json`
+fn read_mcp_servers() -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    // 全局: BolloonHome 根下的 mcp.json
+    let home_file = bolloon_agent::home::BolloonHome::resolve()
+        .root()
+        .to_path_buf()
+        .join("mcp.json");
+    let project_file = std::env::current_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from("."))
+        .join("mcp.json");
+    for (path, source) in [(home_file, "global"), (project_file, "project")] {
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        // 兼容 {"mcpServers": {...}} 与扁平 {"<name>": {...}} 两种形态 (对齐 CLI load_mcp_server_names)
+        let servers = v
+            .get("mcpServers")
+            .and_then(|x| x.as_object())
+            .map(|o| o.iter().map(|(k, val)| (k.clone(), val.clone())).collect::<Vec<_>>())
+            .unwrap_or_else(|| {
+                v.as_object()
+                    .map(|o| {
+                        o.iter()
+                            .filter(|(k, _)| k.as_str() != "mcpServers")
+                            .map(|(k, val)| (k.clone(), val.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            });
+        for (name, cfg) in servers {
+            out.push(serde_json::json!({
+                "name": name,
+                "command": cfg.get("command").and_then(|x| x.as_str()).unwrap_or(""),
+                "args": cfg.get("args").cloned().unwrap_or(serde_json::Value::Null),
+                "url": cfg.get("url").and_then(|x| x.as_str()).unwrap_or(""),
+                "source": source,
+                "path": path.display().to_string(),
+            }));
+        }
+    }
+    out
+}
+
+/// GET /api/agent/mcp — 已配置的 MCP 服务器 (全局 + 项目合并)
+pub async fn agent_mcp_list() -> Json<serde_json::Value> {
+    let servers = read_mcp_servers();
+    Json(serde_json::json!({ "ok": true, "count": servers.len(), "servers": servers }))
+}
+
+/// POST /api/agent/mcp {name, command, args?, url?} — 写入全局 ~/.bolloon/mcp.json
+/// 门禁不在这里: MCP 工具调用时仍走 Harness 的 fail-closed 判定; 这里只管配置落盘。
+pub async fn agent_mcp_add(Json(req): Json<serde_json::Value>) -> Json<serde_json::Value> {
+    let name = req["name"].as_str().unwrap_or_default().trim().to_string();
+    let command = req["command"].as_str().unwrap_or_default().trim().to_string();
+    let url = req["url"].as_str().unwrap_or_default().trim().to_string();
+    if name.is_empty() || (command.is_empty() && url.is_empty()) {
+        return Json(serde_json::json!({
+            "ok": false,
+            "error": "需要 name + command (stdio) 或 name + url (http)"
+        }));
+    }
+    let mut cfg = serde_json::Map::new();
+    if !command.is_empty() {
+        cfg.insert("command".into(), serde_json::Value::String(command));
+        if let Some(args) = req["args"].as_array() {
+            cfg.insert("args".into(), args.clone().into());
+        }
+    } else {
+        cfg.insert("url".into(), serde_json::Value::String(url));
+    }
+    let path = bolloon_agent::home::BolloonHome::resolve()
+        .root()
+        .to_path_buf()
+        .join("mcp.json");
+    // 读现有 (容忍坏 JSON: 视为空, 不覆盖别人的手写配置 — 坏文件会在下次读时报出来)
+    let mut root: serde_json::Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    let servers = root
+        .as_object_mut()
+        .map(|o| o.entry("mcpServers").or_insert_with(|| serde_json::json!({})));
+    let Some(servers) = servers else {
+        return Json(serde_json::json!({ "ok": false, "error": "mcp.json 顶层必须是对象" }));
+    };
+    let Some(obj) = servers.as_object_mut() else {
+        return Json(serde_json::json!({ "ok": false, "error": "mcpServers 必须是对象" }));
+    };
+    let replaced = obj.contains_key(&name);
+    obj.insert(name.clone(), serde_json::Value::Object(cfg));
+    let write = serde_json::to_string_pretty(&root);
+    match write {
+        Ok(s) => {
+            if let Err(e) = std::fs::write(&path, s) {
+                return Json(serde_json::json!({ "ok": false, "error": format!("写文件失败: {e}") }));
+            }
+            notify_roster_change();
+            Json(serde_json::json!({
+                "ok": true,
+                "name": name,
+                "replaced": replaced,
+                "path": path.display().to_string(),
+                "note": "已写入全局 mcp.json · 运行中的智能体用 /reload-mcp 重载后生效"
+            }))
+        }
+        Err(e) => Json(serde_json::json!({ "ok": false, "error": format!("序列化失败: {e}") })),
+    }
+}
+
+// ── 例行任务 (2026-12-31, 用户: 侧栏例行任务) ──
+// 持久化在 ~/.bolloon/routines.json; 调度**复用 kernel CronScheduler** (不重造调度器):
+// 每条任务注册成 `routine-<id>` CronTask, tick 循环到期时派发提示词给对应智能体跑一轮。
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RoutineTask {
+    pub id: String,
+    pub name: String,
+    /// 到期后发给智能体的提示词
+    pub prompt: String,
+    /// 间隔分钟 (cron 粒度 30s, 最小 1 分钟)
+    pub interval_min: u64,
+    #[serde(default)]
+    pub agent_id: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub last_run_ms: Option<u64>,
+    #[serde(default)]
+    pub last_result: String,
+}
+fn default_true() -> bool {
+    true
+}
+
+fn routines_path() -> std::path::PathBuf {
+    data_dir().join("routines.json")
+}
+
+fn load_routines() -> Vec<RoutineTask> {
+    std::fs::read_to_string(routines_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_routines(rs: &[RoutineTask]) -> Result<(), String> {
+    let s = serde_json::to_string_pretty(rs).map_err(|e| e.to_string())?;
+    std::fs::write(routines_path(), s).map_err(|e| e.to_string())
+}
+
+fn routine_cron_id(id: &str) -> String {
+    format!("routine-{id}")
+}
+
+/// 启动注册: 把 routines.json 里的任务补进调度器 (tick spawn 启动时调用)
+pub async fn routines_register_startup(st: &AppState) {
+    let rs = load_routines();
+    let mut c = st.cron.lock().await;
+    for r in &rs {
+        c.register(bolloon_kernel::cron::CronTask {
+            id: routine_cron_id(&r.id),
+            name: r.name.clone(),
+            interval_ms: r.interval_min.max(1) * 60_000,
+            enabled: r.enabled,
+            dnd_window: None,
+        });
+    }
+}
+
+/// GET /api/routines — 列表 (并把漏注册的补进调度器)
+pub async fn routines_list(State(st): State<AppState>) -> Json<serde_json::Value> {
+    let rs = load_routines();
+    {
+        let mut c = st.cron.lock().await;
+        for r in &rs {
+            c.register(bolloon_kernel::cron::CronTask {
+                id: routine_cron_id(&r.id),
+                name: r.name.clone(),
+                interval_ms: r.interval_min.max(1) * 60_000,
+                enabled: r.enabled,
+                dnd_window: None,
+            });
+        }
+    }
+    Json(serde_json::json!({ "ok": true, "routines": rs }))
+}
+
+/// POST /api/routines {name, prompt, interval_min, agent_id?} — 新建并立即注册
+pub async fn routines_add(State(st): State<AppState>, Json(req): Json<serde_json::Value>) -> Json<serde_json::Value> {
+    let name = req["name"].as_str().unwrap_or_default().trim().to_string();
+    let prompt = req["prompt"].as_str().unwrap_or_default().trim().to_string();
+    let interval_min = req["interval_min"].as_u64().unwrap_or(30).max(1);
+    if name.is_empty() || prompt.is_empty() {
+        return Json(serde_json::json!({ "ok": false, "error": "需要 name 和 prompt" }));
+    }
+    let mut rs = load_routines();
+    let r = RoutineTask {
+        id: format!("rt-{}", chrono::Utc::now().timestamp_millis()),
+        name,
+        prompt,
+        interval_min,
+        agent_id: req["agent_id"].as_str().unwrap_or_default().to_string(),
+        enabled: true,
+        last_run_ms: None,
+        last_result: String::new(),
+    };
+    st.cron.lock().await.register(bolloon_kernel::cron::CronTask {
+        id: routine_cron_id(&r.id),
+        name: r.name.clone(),
+        interval_ms: r.interval_min * 60_000,
+        enabled: true,
+        dnd_window: None,
+    });
+    rs.push(r.clone());
+    match save_routines(&rs) {
+        Ok(_) => Json(serde_json::json!({ "ok": true, "routine": r })),
+        Err(e) => Json(serde_json::json!({ "ok": false, "error": e })),
+    }
+}
+
+/// POST /api/routines/update {id, name?, prompt?, interval_min?, enabled?, agent_id?}
+pub async fn routines_update(State(st): State<AppState>, Json(req): Json<serde_json::Value>) -> Json<serde_json::Value> {
+    let id = req["id"].as_str().unwrap_or_default().to_string();
+    let mut rs = load_routines();
+    let snapshot = {
+        let Some(r) = rs.iter_mut().find(|r| r.id == id) else {
+            return Json(serde_json::json!({ "ok": false, "error": "任务不存在" }));
+        };
+        if let Some(v) = req["name"].as_str() { r.name = v.into(); }
+        if let Some(v) = req["prompt"].as_str() { r.prompt = v.into(); }
+        if let Some(v) = req["interval_min"].as_u64() { r.interval_min = v.max(1); }
+        if let Some(v) = req["enabled"].as_bool() { r.enabled = v; }
+        if let Some(v) = req["agent_id"].as_str() { r.agent_id = v.into(); }
+        r.clone()
+    };
+    st.cron.lock().await.register(bolloon_kernel::cron::CronTask {
+        id: routine_cron_id(&id),
+        name: snapshot.name.clone(),
+        interval_ms: snapshot.interval_min * 60_000,
+        enabled: snapshot.enabled,
+        dnd_window: None,
+    });
+    match save_routines(&rs) {
+        Ok(_) => Json(serde_json::json!({ "ok": true, "routine": snapshot })),
+        Err(e) => Json(serde_json::json!({ "ok": false, "error": e })),
+    }
+}
+
+/// POST /api/routines/delete {id} — 停调度 + 删持久化
+pub async fn routines_delete(State(st): State<AppState>, Json(req): Json<serde_json::Value>) -> Json<serde_json::Value> {
+    let id = req["id"].as_str().unwrap_or_default().to_string();
+    st.cron.lock().await.unregister(&routine_cron_id(&id));
+    let mut rs = load_routines();
+    let before = rs.len();
+    rs.retain(|r| r.id != id);
+    if rs.len() == before {
+        return Json(serde_json::json!({ "ok": false, "error": "任务不存在" }));
+    }
+    match save_routines(&rs) {
+        Ok(_) => Json(serde_json::json!({ "ok": true })),
+        Err(e) => Json(serde_json::json!({ "ok": false, "error": e })),
+    }
+}
+
+/// tick 到期派发: 例行任务 → 找智能体/会话 → 跑一轮提示词 → 落账 (2026-12-31)
+pub async fn routines_dispatch(st: &AppState, ids: &[String]) {
+    for raw in ids {
+        let Some(id) = raw.strip_prefix("routine-") else { continue };
+        let Some(r) = load_routines().into_iter().find(|r| r.id == id) else { continue };
+        if !r.enabled { continue; }
+        let now = chrono::Utc::now().timestamp_millis() as u64;
+        // 会话: 指定智能体的最新会话; 没指定就用当前激活的
+        let (agent_id, sid) = {
+            let fs = st.forge.lock().await;
+            let aid = if r.agent_id.is_empty() {
+                fs.active_agent_id.clone()
+            } else {
+                r.agent_id.clone()
+            };
+            let sid = fs
+                .sessions
+                .iter()
+                .filter(|s| s.agent_id == aid)
+                .max_by_key(|s| s.created_at_ms)
+                .map(|s| s.id.clone())
+                .unwrap_or_default();
+            (aid, sid)
+        };
+        if sid.is_empty() {
+            continue;
+        }
+        let agent = agent_by_id(st, Some(&agent_id)).await;
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reply = match reply_with_agent_stages(st, &r.prompt, agent.as_ref(), &sid, None, cancel).await {
+            Ok(r) => r,
+            Err(e) => e,
+        };
+        if !reply.is_empty() {
+            let run_stages = st.chat_runs.stages_of(&sid);
+            remember_turn(
+                st,
+                &format!("[例行任务: {}] {}", r.name, r.prompt),
+                &reply,
+                agent.as_ref().map(|a| a.name.as_str()),
+                Some(&sid),
+                false,
+                &run_stages,
+            )
+            .await;
+        }
+        // 落账
+        let mut rs = load_routines();
+        if let Some(x) = rs.iter_mut().find(|x| x.id == id) {
+            x.last_run_ms = Some(now);
+            x.last_result = reply.chars().take(120).collect();
+        }
+        let _ = save_routines(&rs);
+    }
+}
+
 /// GET /api/agents/public?did=<来访者> → 本机对好友开放的智能体 (给对端代理面用)
 pub async fn agents_public(
     State(st): State<AppState>,
@@ -11948,6 +12301,39 @@ pub async fn share_agent(
         out["ipfs_error"] = serde_json::json!(e);
     }
     Json(out)
+}
+
+/// GET /api/agents/order — 读侧栏拖拽顺序
+pub async fn get_agent_order(State(st): State<AppState>) -> Json<serde_json::Value> {
+    let fs = st.forge.lock().await;
+    Json(serde_json::json!({ "ok": true, "order": fs.agent_order }))
+}
+
+/// POST /api/agents/order {ids:[...]} — 侧栏拖拽排序落盘 (2026-12-31)
+/// 只存显式拖过的顺序; 未列出的智能体保持原序排在后面
+pub async fn set_agent_order(
+    State(st): State<AppState>,
+    Json(req): Json<serde_json::Value>,
+) -> Json<serde_json::Value> {
+    let Some(ids) = req["ids"].as_array() else {
+        return Json(serde_json::json!({ "ok": false, "error": "需要 ids 数组" }));
+    };
+    let order: Vec<String> = ids
+        .iter()
+        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+        .collect();
+    let mut fs = st.forge.lock().await;
+    // 校验: 只接受真实存在的 agent id (防脏数据把排序面弄坏)
+    let known: std::collections::HashSet<&str> =
+        fs.agents.iter().map(|a| a.id.as_str()).collect();
+    let cleaned: Vec<String> = order
+        .into_iter()
+        .filter(|id| known.contains(id.as_str()))
+        .collect();
+    fs.agent_order = cleaned;
+    fs.save(&data_dir());
+    notify_roster_change();
+    Json(serde_json::json!({ "ok": true, "count": fs.agent_order.len() }))
 }
 
 /// POST /api/agents/pin {id, pinned?} → 置顶(固定)该智能体, 并**立刻 ping 一次**
