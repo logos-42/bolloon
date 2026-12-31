@@ -1806,7 +1806,7 @@ async function boot(){
   state.phone=(p.status==='fulfilled'&&p.value)?p.value:{bound:false};
   try{await loadAvatarFamilies();}catch(_){}
   try{renderAll();}catch(e){console.warn('补齐渲染:',e);}
-  // 同机同伴感知 (2026-12-31): 首屏拉一次, 之后 15s 轮询 (不阻塞首屏)
+  // 同机同伴感知 (2026-12-31): 首屏拉一次, 之后 5s 轮询 (不阻塞首屏)
   try{loadAwareness();}catch(_){}
 }
 
@@ -2383,7 +2383,7 @@ function jumpPeer(aid,sid){
   toast('那条对话不在当前列表里（可能来自别的进程）');
 }
 
-// 同机同伴感知轮询 (15s): 只拉一个轻量只读接口, 失败静默
+// 同机同伴感知轮询 (5s): 只拉一个轻量只读接口, 失败静默
 let awareness={agents:[],activity:[]};
 async function loadAwareness(){
   try{ const j=await api('/api/agents/awareness'); if(j&&j.agents)awareness=j; }
@@ -3048,8 +3048,9 @@ async function buyContributionService(){
 }
 setTimeout(refreshContributionBalance,2200);
 setInterval(refreshContributionBalance,60000);
-// 同机同伴感知轮询 (2026-12-31): 15s 拉一次名册/活动, 在场点与同伴动态实时化
-setInterval(loadAwareness,15000);
+// 同机同伴感知轮询 (2026-12-31): 15s → 5s (用户: 等待加载调短) — 接口只读本地文件尾部极轻量,
+// 5s 让在场点/同伴动态/顶部活动灯的状态几乎实时; 失败静默维持旧值
+setInterval(loadAwareness,5000);
 // 下次打开沿用上一次的会话/智能体模型绑定 (网页与终端读同一份 model-bindings.json)
 setTimeout(async()=>{await loadModelBindings();applySessionBindingLabel();},1800);
 setInterval(loadModelBindings,60000);
