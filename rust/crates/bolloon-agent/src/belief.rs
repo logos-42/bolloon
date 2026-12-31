@@ -1344,8 +1344,19 @@ impl BeliefStore {
 // 这一层只做两件纯逻辑的事: 给出内省提示词, 以及把模型输出解析回 store。
 // 谁来调模型、什么时候调 (心跳/空闲/每日) 属执行侧, 见 bolloon-web 的 cron。
 
-/// 两次自省的最小间隔 (6h): 信念不该随每 30s 的心跳抖动
+/// 两次自省的最小间隔 (默认 6h): 信念不该随每 30s 的心跳抖动
 pub const REFLECTION_INTERVAL_MS: u64 = 6 * 60 * 60 * 1000;
+
+/// 实际生效的自省间隔 (2026-12-31, 主动性增强 A3):
+/// 可用 `BOLLOON_SELF_DESIGN_SECS` 覆盖, 下限 30 分钟 —— 更快只会烧模型额度, 不会更快变聪明。
+pub fn reflection_interval_ms() -> u64 {
+    std::env::var("BOLLOON_SELF_DESIGN_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|s| s.saturating_mul(1000).max(30 * 60_000))
+        .unwrap_or(REFLECTION_INTERVAL_MS)
+}
+
 /// 一次自省最多写入的条数 (防模型一次刷满)
 pub const REFLECTION_MAX_NEW: usize = 5;
 

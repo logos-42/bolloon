@@ -425,9 +425,44 @@ pub fn pick_for_initiative(now_ms: u64) -> (Option<(String, String)>, String) {
     }
 }
 
-/// 把挑出的一步落成 todo (幂等: 已在清单里就不重复加)
-fn write_todo_once(next_action: &str, statement: &str, now_ms: u64) {
+/// 否决主动提议 (2026-12-31, 主动性增强 A1 的"可否决"端):
+/// 把内容与 `action` 一致的 pending/in_progress 待办撤销。
+/// 找不到返回 false —— 调用方如实上报, 不伪造"已取消"。
+pub fn veto_initiative_todo(action: &str, now_ms: u64) -> bool {
     let dir = crate::domain_tools::agent_dir();
+    let path = dir.join("todo.json");
+    let mut list = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<crate::todo::TodoList>(&s).ok())
+        .unwrap_or_default();
+    let target = list
+        .items
+        .iter()
+        .find(|i| {
+            matches!(
+                i.status,
+                crate::todo::TodoStatus::Pending | crate::todo::TodoStatus::InProgress
+            ) && i.content == action
+        })
+        .map(|i| i.id.clone());
+    let Some(id) = target else {
+        return false;
+    };
+    match list.set_status(&id, crate::todo::TodoStatus::Cancelled, now_ms) {
+        Ok(()) => {
+            let body = serde_json::to_string_pretty(&list).unwrap_or_default();
+            let _ = std::fs::write(&path, body);
+            true
+        }
+        Err(e) => {
+            tracing::warn!(todo = %id, error = %e, "否决主动提议: 撤待办失败");
+            false
+        }
+    }
+}
+
+/// 把挑出的一步落成 todo (幂等: 已在清单里就不重复加)
+fn write_todo_once(next_action: &str, statement: &str, now_ms: u64) {    let dir = crate::domain_tools::agent_dir();
     let path = dir.join("todo.json");
     let mut list = std::fs::read_to_string(&path)
         .ok()
@@ -700,5 +735,36 @@ mod tests {
                 d.name
             );
         }
+    }
+
+    /// A1 可否决端: 只撤与提议一致的 pending 项, 别的待办不许误伤; 对不上如实报 false。
+    #[test]
+    fn veto_initiative_todo_cancels_matching_pending_only() {
+        let _d = setup();
+        let now: u64 = 1_700_000_000_000;
+        let dir = crate::domain_tools::agent_dir();
+        let path = dir.join("todo.json");
+        let mut list = crate::todo::TodoList::new();
+        let _ = list.add("把周报整理成卡片", now);
+        let _ = list.add("别的待办", now);
+        std::fs::write(&path, serde_json::to_string_pretty(&list).unwrap()).unwrap();
+
+        assert!(veto_initiative_todo("把周报整理成卡片", now + 1), "命中应返回 true");
+        let after: crate::todo::TodoList =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let hit = after
+            .items
+            .iter()
+            .find(|i| i.content == "把周报整理成卡片")
+            .expect("被撤的项应还在清单里");
+        assert!(matches!(hit.status, crate::todo::TodoStatus::Cancelled));
+        let other = after.items.iter().find(|i| i.content == "别的待办").unwrap();
+        assert!(
+            matches!(other.status, crate::todo::TodoStatus::Pending),
+            "不相关的待办不许被误伤"
+        );
+
+        // 内容对不上 ⇒ 如实 false, 不伪造"已取消"
+        assert!(!veto_initiative_todo("不存在的一步", now + 2));
     }
 }

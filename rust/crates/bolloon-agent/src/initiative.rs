@@ -28,6 +28,28 @@ impl Default for IdleWindow {
     }
 }
 
+impl IdleWindow {
+    /// 环境变量可覆盖的窗口 (2026-12-31, 主动性增强 A3):
+    /// `BOLLOON_INITIATIVE_IDLE_MS` / `BOLLOON_INITIATIVE_GAP_MS`。
+    /// 有下限钳制 —— 参数化 ≠ 允许刷屏: idle ≥ 1 分钟, gap ≥ 5 分钟。
+    pub fn from_env() -> Self {
+        let d = Self::default();
+        let parse = |key: &str| -> Option<u64> {
+            std::env::var(key)
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+        };
+        Self {
+            idle_after_ms: parse("BOLLOON_INITIATIVE_IDLE_MS")
+                .unwrap_or(d.idle_after_ms)
+                .max(60_000),
+            min_gap_ms: parse("BOLLOON_INITIATIVE_GAP_MS")
+                .unwrap_or(d.min_gap_ms)
+                .max(5 * 60_000),
+        }
+    }
+}
+
 /// 判定结果 (带理由, 便于在 /api/stats 里如实说明为什么没动)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
@@ -113,5 +135,31 @@ mod tests {
         let w = IdleWindow::default();
         // 时间戳在未来 (时钟偏差) —— saturating_sub 归零, 不 panic
         assert_eq!(decide(1 * M, 99 * M, 0, w), Verdict::UserActive);
+    }
+
+    #[test]
+    fn from_env_clamps_dangerous_values() {
+        // 0 / 极小值必须被钳掉, 否则参数化就成了刷屏开关
+        // (edition 2024 起 set_var/remove_var 是 unsafe; 单线程测试内调用无 UB 风险)
+        unsafe {
+            std::env::set_var("BOLLOON_INITIATIVE_IDLE_MS", "0");
+            std::env::set_var("BOLLOON_INITIATIVE_GAP_MS", "1");
+        }
+        let w = IdleWindow::from_env();
+        unsafe {
+            std::env::remove_var("BOLLOON_INITIATIVE_IDLE_MS");
+            std::env::remove_var("BOLLOON_INITIATIVE_GAP_MS");
+        }
+        assert_eq!(w.idle_after_ms, 60_000, "idle 下限 1 分钟");
+        assert_eq!(w.min_gap_ms, 5 * 60_000, "gap 下限 5 分钟");
+        // 合法自定义值原样生效
+        unsafe {
+            std::env::set_var("BOLLOON_INITIATIVE_IDLE_MS", "300000");
+        }
+        let w2 = IdleWindow::from_env();
+        unsafe {
+            std::env::remove_var("BOLLOON_INITIATIVE_IDLE_MS");
+        }
+        assert_eq!(w2.idle_after_ms, 5 * M);
     }
 }

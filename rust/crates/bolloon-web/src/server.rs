@@ -95,6 +95,8 @@ pub struct CronStats {
     pub initiative_goal_last: String,
     /// 最近一轮自我设计的结果 (信念+1 目标+2 …; 空 = 这轮没到自省时间或失败)
     pub initiative_reflection_last: String,
+    /// 最近一次主动提议对应的待办动作原文 (A1: 用户回"不用做"时按它撤待办; 空 = 没提议过)
+    pub initiative_action_last: String,
 }
 
 /// 服务状态（从上层注入）
@@ -635,6 +637,8 @@ pub fn app(state: AppState) -> Router {
         .route("/api/chat", post(crate::native::chat))
         // 眼镜端语音: POST 原始 WAV → 本机 whisper 转文本
         .route("/api/asr", post(crate::asr::asr))
+        .route("/api/tts", post(crate::tts::tts))
+        .route("/api/tts/providers", get(crate::tts::providers))
         // 眼镜最小化后的实时意图 → OrbitDB(intent-stream) → 群聊 prompt
         .route("/api/intent/observe", post(crate::native::intent_observe))
         .route("/api/identity/env", get(crate::native::identity_env))
@@ -1586,9 +1590,10 @@ pub async fn serve_on(state: AppState, listener: tokio::net::TcpListener) -> any
                 let mut initiative_skills = 0usize;
                 let mut initiative_goal = String::new();
                 let mut initiative_reflection = String::new();
+                let mut initiative_action = String::new();
                 if idle_due {
                     const ORD: std::sync::atomic::Ordering = std::sync::atomic::Ordering::Relaxed;
-                    let window = bolloon_agent::initiative::IdleWindow::default();
+                    let window = bolloon_agent::initiative::IdleWindow::from_env();
                     let verdict = bolloon_agent::initiative::decide(
                         now,
                         st.last_user_ms.load(ORD),
@@ -1617,6 +1622,20 @@ pub async fn serve_on(state: AppState, listener: tokio::net::TcpListener) -> any
                         } else {
                             tracing::info!(why = %why, "空闲主动性: 挑不出有信念支撑的一步, 本轮不出手");
                         }
+                        // ② A1 (2026-12-31): 主动性**可见化** —— 挑出下一步时,
+                        // 把它作为"主动提议"写进用户会话流 (最近会话气泡 + /api/turns 默认视图)。
+                        // 人看得到、能回话否决 (回"不用做"⇒ maybe_veto_initiative 撤掉那条待办);
+                        // 挑不出就不写 —— 不伪造主动性。
+                        if let Some((_gid, action)) = picked.as_ref() {
+                            initiative_action = action.clone();
+                            crate::native::push_initiative_note(
+                                &st,
+                                &format!(
+                                    "【主动提议】依据信念({why}), 我准备推进:{action}。已写入待办并将自主执行;不需要的话回复『不用做』, 我会撤掉这条待办。"
+                                ),
+                            )
+                            .await;
+                        }
                         initiative_skills = author_skills_from_intents(&st, now, 5).await;
                         tracing::info!(
                             n = initiative_skills,
@@ -1642,6 +1661,9 @@ pub async fn serve_on(state: AppState, listener: tokio::net::TcpListener) -> any
                     s.idle_verdict_last = idle_verdict;
                     s.initiative_skills_last = initiative_skills;
                     s.initiative_goal_last = initiative_goal;
+                    if !initiative_action.is_empty() {
+                        s.initiative_action_last = initiative_action;
+                    }
                     if !initiative_reflection.is_empty() {
                         s.initiative_reflection_last = initiative_reflection;
                     }
@@ -1934,7 +1956,7 @@ async fn self_design(st: &AppState, now: u64, force: bool) -> Option<String> {
     let last_ms = prev.get("last_ms").and_then(|v| v.as_u64()).unwrap_or(0);
     if !force
         && last_ms != 0
-        && now.saturating_sub(last_ms) < bolloon_agent::belief::REFLECTION_INTERVAL_MS
+        && now.saturating_sub(last_ms) < bolloon_agent::belief::reflection_interval_ms()
     {
         return None;
     }
@@ -2101,7 +2123,7 @@ async fn cron_status(State(st): State<AppState>) -> Json<serde_json::Value> {
     // 空闲主动性: 现算一次"此刻该不该动" (与 tick 里同一判定函数), 外加最近一轮的落账。
     // 只读时间戳, 不改状态 —— 查询接口不该让主动性提前或延后。
     const ORD: std::sync::atomic::Ordering = std::sync::atomic::Ordering::Relaxed;
-    let window = bolloon_agent::initiative::IdleWindow::default();
+    let window = bolloon_agent::initiative::IdleWindow::from_env();
     let last_user_ms = st.last_user_ms.load(ORD);
     let last_initiative_ms = st.last_initiative_ms.load(ORD);
     let idle_now = bolloon_agent::initiative::decide(now, last_user_ms, last_initiative_ms, window);
@@ -2122,6 +2144,8 @@ async fn cron_status(State(st): State<AppState>) -> Json<serde_json::Value> {
         "initiative_goal_last": stats.initiative_goal_last,
         // 自我设计最近一次结果 + 上一次失败原因 (没发生与失败要能分开看)
         "initiative_reflection_last": stats.initiative_reflection_last,
+        // 最近一次主动提议的动作原文 (A1: 用户回"不用做"撤的就是它)
+        "initiative_action_last": stats.initiative_action_last,
         "reflection": std::fs::read_to_string(
             bolloon_agent::belief_tools::state_dir().join("reflection.json"),
         )
@@ -5271,6 +5295,40 @@ mod route_tests {
         assert!(cron_run.is_some(), "显式配置目标后 cron 应真的发起一次");
         assert_eq!(cron_run.unwrap()["ok"], false, "目标不是好友必须如实拒");
         unsafe { std::env::remove_var("BOLLOON_REACH_OUT_TARGET") };
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A2 (2026-12-31): reach-out 自主模式 fail-closed ——
+    /// 开关没开不动 / 白名单空不动 / 白名单里全是非好友不动。
+    /// 绝不因为"配置了一半"就擅自联系任何人。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reach_out_auto_mode_is_fail_closed() {
+        let _guard = HOME_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let home =
+            std::env::temp_dir().join(format!("bolloon-web-reachout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        unsafe { std::env::set_var("BOLLOON_HOME", &home) };
+        let state = AppState::new(offline_llm());
+
+        unsafe { std::env::remove_var("BOLLOON_REACH_OUT_TARGET") };
+        unsafe { std::env::set_var("BOLLOON_AGENT_REACH_OUT", "1") };
+        unsafe { std::env::remove_var("BOLLOON_REACH_OUT_ALLOWLIST") };
+        assert!(
+            crate::native::agent_reach_out_cron(&state).await.is_none(),
+            "白名单空 ⇒ 不挑人, 不出手"
+        );
+
+        unsafe {
+            std::env::set_var("BOLLOON_REACH_OUT_ALLOWLIST", "did:pi:stranger1, did:pi:stranger2")
+        };
+        assert!(
+            crate::native::agent_reach_out_cron(&state).await.is_none(),
+            "候选全不是本机好友 ⇒ 不出手"
+        );
+
+        unsafe { std::env::remove_var("BOLLOON_AGENT_REACH_OUT") };
+        unsafe { std::env::remove_var("BOLLOON_REACH_OUT_ALLOWLIST") };
         let _ = std::fs::remove_dir_all(&home);
     }
 

@@ -3260,8 +3260,69 @@ impl LoopStrategy for WebStrategy {
 /// 以前用户消息只是前端内存里的乐观气泡, 服务端要等整轮成功才 `remember_turn`;
 /// 期间任何一次 syncState 整包替换 state 就把它抹成"服务端还没有这条",
 /// 中止/报错则永远不补。现在: 请求一进来先写用户这条 (与 assistant 分开写)。
-async fn remember_user(st: &AppState, text: &str, session_id: Option<&str>) {
-    if text.trim().is_empty() {
+/// A1 (2026-12-31): 把主动性的一条话写到用户看得见的地方 ——
+/// ① `/api/turns` 默认视图 (st.messages, 前端轮询的同一通道);
+/// ② 默认会话的气泡 (forge.sessions.first, 与 remember_user 同一个兜底);
+/// ③ 默认 session JSONL 落盘 (重启后仍在)。
+/// 只写真话, 不做模型调用 —— 调用方负责内容是真实发生的事。
+pub(crate) async fn push_initiative_note(st: &AppState, text: &str) {
+    {
+        let mut msgs = st.messages.lock().await;
+        msgs.push(ChatMessageView {
+            role: "assistant".into(),
+            content: text.to_string(),
+            name: Some("主动性".into()),
+        });
+    }
+    let _ = st
+        .session_store
+        .append(&bolloon_agent::SessionEvent::Assistant {
+            text: text.to_string(),
+        });
+    let mut fs = st.forge.lock().await;
+    if let Some(sess) = fs.sessions.first_mut() {
+        sess.messages.push(UiMessage {
+            role: "assistant".into(),
+            text: text.to_string(),
+            images: vec![],
+            time: chrono::Local::now().format("%H:%M").to_string(),
+            streaming: false,
+            stages: vec![],
+        });
+        fs.save(&crate::server::data_dir());
+    }
+}
+
+/// A1: 用户回话里带否决词 ⇒ 撤掉最近一次主动提议写入的待办 (如实落库, 不伪造"已取消")。
+/// 只看固定关键词 —— 不做意图识别, 撤错比漏撤更糟, 关键词窄一点是故意的。
+pub(crate) async fn maybe_veto_initiative(st: &AppState, text: &str) {
+    let t = text.trim();
+    let veto_hit = t.contains("不用做")
+        || t.contains("取消提议")
+        || t.contains("撤销提议")
+        || t.contains("不用推进");
+    if !veto_hit {
+        return;
+    }
+    let action = {
+        let s = st.cron_stats.lock().await;
+        s.initiative_action_last.clone()
+    };
+    if action.is_empty() {
+        return;
+    }
+    let ok = bolloon_agent::belief_tools::veto_initiative_todo(&action, now_ms());
+    tracing::info!(ok, action = %action, "用户否决主动提议: 撤待办");
+    if ok {
+        push_initiative_note(
+            st,
+            &format!("已按你的否决撤销提议:{action}。这条待办已取消, 不会再由主动性推进。"),
+        )
+        .await;
+    }
+}
+
+async fn remember_user(st: &AppState, text: &str, session_id: Option<&str>) {    if text.trim().is_empty() {
         return;
     }
     // 主动性空闲时钟: 用户每说一句就归零 (主动性不许在用户在场时打扰)
@@ -3775,6 +3836,8 @@ pub async fn chat(
     let agent = agent_by_id(&st, req["agent_id"].as_str()).await;
     // 用户在说话 ⇒ 主动性退让 (这笔账以前只在进程启动时记过一次)
     crate::server::touch_user_activity(&st);
+    // A1: 若这条话是在否决主动提议, 先撤待办再跑对话 (撤的是真状态, 模型下一轮看得到)
+    maybe_veto_initiative(&st, &text).await;
     // 用户这条立刻落盘 (切会话/刷新不再丢气泡), 回答收尾时只补 assistant
     remember_user(&st, &text, req["session_id"].as_str()).await;
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -3816,6 +3879,8 @@ pub async fn chat_stream(
 
     // 用户在说话 ⇒ 主动性退让 (流式入口同样要记账, 否则界面一换就不会记)
     crate::server::touch_user_activity(&st);
+    // A1: 流式入口同样接"不用做"否决
+    maybe_veto_initiative(&st, &text).await;
 
     // 用户这条**在开始跑之前**就落盘: 中途中止/刷新/切会话, 气泡都还在 (修「切回来用户消息消失」)
     remember_user(&st, &text, Some(&sid)).await;
@@ -9527,25 +9592,86 @@ pub(crate) async fn agent_reach_out_core(
     })
 }
 
-/// cron 侧的无人工触发入口: 必须同时显式打开开关并给出目标, 否则什么都不做。
+/// cron 侧的无人工触发入口 (2026-12-31, A2 升级):
+/// ① 显式 `BOLLOON_REACH_OUT_TARGET` 优先 —— 原有"钉死一个目标"的行为不变;
+/// ② 没钉目标但 `BOLLOON_AGENT_REACH_OUT=1` 时, 从**白名单** (`BOLLOON_REACH_OUT_ALLOWLIST`,
+///    逗号分隔的 DID) 里自主挑一位本机好友 —— 白名单就是授权边界: 名单外的任何人都不联系;
+///    白名单为空 ⇒ 不动 (fail-closed, 不擅自加戏)。intent 按近期真实进展动态生成。
 /// 默认静默, 避免未经配置就自动给好友发消息 / 消耗模型额度。
 pub(crate) async fn agent_reach_out_cron(st: &AppState) -> Option<serde_json::Value> {
-    let target = std::env::var("BOLLOON_REACH_OUT_TARGET")
-        .ok()?
-        .trim()
-        .to_string();
-    if target.is_empty() {
-        return None;
-    }
     let agent_id = {
         let fs = st.forge.lock().await;
         fs.agents.first().map(|a| a.id.clone())?
     };
     let remote_agent =
         std::env::var("BOLLOON_REACH_OUT_AGENT").unwrap_or_else(|_| agent_id.clone());
-    let intent = std::env::var("BOLLOON_REACH_OUT_INTENT")
-        .unwrap_or_else(|_| "定期向好友智能体同步一次进展并询问是否需要协作".to_string());
-    Some(agent_reach_out_core(st, &agent_id, &target, &remote_agent, &intent).await)
+    let pinned_intent = std::env::var("BOLLOON_REACH_OUT_INTENT").ok();
+
+    // ① 显式固定目标优先 (原有行为, 一个字不改)
+    if let Ok(t) = std::env::var("BOLLOON_REACH_OUT_TARGET") {
+        let target = t.trim().to_string();
+        if !target.is_empty() {
+            let intent = pinned_intent
+                .unwrap_or_else(|| "定期向好友智能体同步一次进展并询问是否需要协作".to_string());
+            return Some(
+                agent_reach_out_core(st, &agent_id, &target, &remote_agent, &intent).await,
+            );
+        }
+    }
+
+    // ② 自主挑对象: 开关 + 白名单, 缺一不可
+    let on = std::env::var("BOLLOON_AGENT_REACH_OUT")
+        .map(|v| v.trim() == "1")
+        .unwrap_or(false);
+    if !on {
+        return None;
+    }
+    let allow: Vec<String> = std::env::var("BOLLOON_REACH_OUT_ALLOWLIST")
+        .ok()
+        .map(|v| {
+            v.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if allow.is_empty() {
+        tracing::info!("reach-out 自主模式开启但白名单为空: 不挑人, 不出手 (fail-closed)");
+        return None;
+    }
+    // 只挑是本机好友的候选, 按名单顺序取第一个可用的; 都不是 ⇒ 不动
+    let mut to_did: Option<String> = None;
+    for c in &allow {
+        if is_local_friend(st, c).await {
+            to_did = Some(c.clone());
+            break;
+        }
+        tracing::info!(candidate = %c, "reach-out 白名单候选不是本机好友, 跳过");
+    }
+    let to_did = to_did?;
+    // intent: 显式配置优先, 否则按近期真实进展动态拼 (全部来自 cron_stats 的记录, 不编造)
+    let intent = match pinned_intent {
+        Some(i) if !i.trim().is_empty() => i,
+        _ => recent_progress_intent(st).await,
+    };
+    Some(agent_reach_out_core(st, &agent_id, &to_did, &remote_agent, &intent).await)
+}
+
+/// A2: reach-out 意图 = 近期真实进展摘要 (自省结论 / 信念推进中的目标 / 自动补的技能数)。
+/// 没有任何进展记录就退回原默认文案 —— 有多少说多少。
+async fn recent_progress_intent(st: &AppState) -> String {
+    let s = st.cron_stats.lock().await;
+    let mut parts = vec!["定期向好友智能体同步一次进展并询问是否需要协作".to_string()];
+    if !s.initiative_reflection_last.is_empty() {
+        parts.push(format!("最新自省:{}", s.initiative_reflection_last));
+    }
+    if !s.initiative_goal_last.is_empty() {
+        parts.push(format!("正在按信念推进:{}", s.initiative_goal_last));
+    }
+    if s.skills_authored_last > 0 {
+        parts.push(format!("刚自动补了 {} 个技能", s.skills_authored_last));
+    }
+    parts.join(";")
 }
 
 // ────────────────────────── 做梦机制 (整理记忆/经验 → 升级 skills) ──────────────────────────
