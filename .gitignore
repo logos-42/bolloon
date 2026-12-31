@@ -122,3 +122,6 @@ android/app/src/main/res/xml/config.xml
 
 # Isolated worktrees
 .worktrees/
+
+# cargo vendor 离线依赖 (2026-12-31 A100 服务器离线构建用, 121M, 不入 git)
+rust/vendor/
