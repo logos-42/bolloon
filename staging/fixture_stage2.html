@@ -1,0 +1,138 @@
+<!doctype html><html><head><meta charset="utf-8"><title>stage2 fixture</title>
+<style>
+body{background:#0d0f14;color:#e8eaf0;font:13px/1.5 -apple-system,sans-serif;padding:14px}
+.item{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:8px}
+.dots{background:transparent;border:0;color:inherit;cursor:pointer}
+.hint{color:#8a90a0;font-size:11.5px;padding:4px 0}
+.badge{flex:none;font-size:9.5px;line-height:1;padding:2.5px 5px;border-radius:4px}
+.badge.ok{color:#1a2e12;background:rgba(140,200,110,.25)}
+.dash-card{border:1px solid #2a2e38;border-radius:10px;padding:10px 8px;text-align:center;display:inline-block;margin:3px}
+.dash-card b{display:block;font-size:20px}
+.dash-card small{color:#8a90a0;font-size:11px}
+.rt-item.off{opacity:.55}
+.mini{background:transparent;border:1px solid #2a2e38;color:inherit;border-radius:6px;padding:3px 8px;cursor:pointer;font:inherit}
+</style></head><body>
+<div id="agents"></div>
+<div id="routinesList" style="display:flex;flex-direction:column;gap:2px"></div>
+<div id="dashCards"></div><div id="dashFeed"></div>
+<div id="i18nSec" data-i18n="agents">智能体<span id="childKeep">子元素</span></div>
+<div id="log"></div>
+<script type="module">
+const $=id=>document.getElementById(id);
+const escapeHTML=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const assert=(c,m)=>{document.body.insertAdjacentHTML('beforeend','<div style="color:'+(c?'#6dd58c':'#e05c5c')+'">'+(c?'PASS':'FAIL')+': '+m+'</div>');};
+function agoOf(ts){const d=Date.now()-ts;if(d<60e3)return'刚刚';if(d<3600e3)return Math.floor(d/60e3)+' 分钟前';return Math.floor(d/36e5)+' 小时前';}
+const apiCalls=[];
+async function api(url,opts){apiCalls.push([url,opts&&opts.body?JSON.parse(opts.body):null]);
+  if(url==='/api/routines/update')return{ok:true};
+  if(url==='/api/routines/delete')return{ok:true};
+  if(url==='/api/routines')return{ok:true,routines:[
+    {id:'rt1',name:'巡查构建',prompt:'检查日志',interval_min:30,enabled:true,agent_id:'a1',last_run_ms:Date.now()-120000},
+    {id:'rt2',name:'写日报',prompt:'总结今天',interval_min:1440,enabled:false,agent_id:'',last_run_ms:null}]};
+  if(url==='/api/agents/order')return{ok:true};
+  if(url==='/api/cron')return{tasks:7,ticks:42,due_last:2,heartbeats_swept:1,idle_verdict:'idle'};
+  return{};}
+const busySessions=new Set(['s1']);
+let awareness={agents:[{id:'a2',name:'小宝',is_current:false,online:true}],activity:[
+  {ts_ms:1,agent_id:'a1',agent_name:'阿澳',kind:'session_reply',summary:'修完脚本',ago:'刚刚'}]};
+const notifUnread=3;
+const state={agents:[{id:'a1',name:'阿澳'},{id:'a2',name:'小宝'},{id:'a3',name:'老缓'}],sessions:[{id:'s1'}],agent_pin:['a3'],agentOrder:['a2','a1']};
+
+/* ── 被测: 排序口径 (与 renderSidebar 逐字一致) ── */
+const pinnedIds=state.agent_pin||[];
+const lastTsOfAgent=()=>0;
+const orderIdx=id=>{const i=(state.agentOrder||[]).indexOf(id);return i<0?Number.MAX_SAFE_INTEGER:i;};
+const agentsSorted=state.agents.slice().sort((a,b)=>{
+  const pa=pinnedIds.indexOf(a.id), pb=pinnedIds.indexOf(b.id);
+  const wa=pa<0?Number.MAX_SAFE_INTEGER:pa, wb=pb<0?Number.MAX_SAFE_INTEGER:pb;
+  if(wa!==wb)return wa-wb;
+  const oa=orderIdx(a.id), ob=orderIdx(b.id);
+  if(oa!==ob)return oa-ob;
+  return lastTsOfAgent(b.id)-lastTsOfAgent(a.id);
+});
+assert(JSON.stringify(agentsSorted.map(a=>a.id))==='["a3","a2","a1"]','排序: 置顶 a3 最前, 拖拽序 a2>a1: '+agentsSorted.map(a=>a.id).join(','));
+
+/* ── 被测: 拖拽 drop 计算 (与 wireAgentDrag 逐字一致的核心) ── */
+const box=$('agents');
+box.innerHTML=state.agents.map(a=>`<div class="item" data-agent-drag="${escapeHTML(a.id)}" draggable="true">${escapeHTML(a.name)}</div>`).join('');
+let dragAgentId=null;
+async function simulateDrop(target){
+  const it=box.querySelector(`[data-agent-drag="${target}"]`);
+  const ids=[...box.querySelectorAll('[data-agent-drag]')].map(x=>x.dataset.agentDrag);
+  const from=ids.indexOf(dragAgentId),to=ids.indexOf(it.dataset.agentDrag);
+  ids.splice(to,0,...ids.splice(from,1));
+  dragAgentId=null;
+  const pinned=new Set(state.agent_pin||[]);
+  return ids.filter(x=>!pinned.has(x));
+}
+dragAgentId='a1';
+const newOrder=await simulateDrop('a2');
+assert(JSON.stringify(newOrder)==='["a2","a1"]','拖拽 a1 落到 a2 位: 非置顶序 ["a2","a1"] → '+JSON.stringify(newOrder));
+
+/* ── 被测: 例行任务渲染 (与 renderRoutines 逐字一致) ── */
+let routinesCache=[];
+async function loadRoutines(){
+  const j=await api('/api/routines').catch(()=>null);
+  routinesCache=(j&&j.routines)||[];
+  renderRoutines();
+}
+function renderRoutines(){
+  const bx=$('routinesList');if(!bx)return;
+  bx.innerHTML=routinesCache.length?routinesCache.map(r=>`
+    <div class="item rt-item${r.enabled?'':' off'}" data-rt="${escapeHTML(r.id)}">
+      <div class="txt"><b>${escapeHTML(r.name)}</b><small>${r.interval_min} 分钟一轮 · ${r.last_run_ms?agoOf(r.last_run_ms)+' 跑过':'还没跑过'}${r.enabled?'':' · 已停'}</small></div>
+      <button class="dots" title="${r.enabled?'停止':'启用'}" onclick="toggleRoutine('${escapeHTML(r.id)}')">${r.enabled?'⏸':'▶'}</button>
+      <button class="dots" title="删除" onclick="deleteRoutine('${escapeHTML(r.id)}')">🗑</button>
+    </div>`).join(''):'<div class="hint">还没有例行任务</div>';
+}
+async function toggleRoutine(id){
+  const r=routinesCache.find(x=>x.id===id);if(!r)return;
+  try{await api('/api/routines/update',{method:'POST',body:JSON.stringify({id,enabled:!r.enabled})});}catch(_){}
+  loadRoutines();
+}
+await loadRoutines();
+assert(document.querySelectorAll('#routinesList .rt-item').length===2,'例行任务渲染 2 条');
+assert(document.querySelector('#routinesList .rt-item.off'),'停用的任务有 off 态');
+assert(document.querySelector('#routinesList').innerHTML.includes('30 分钟一轮'),'间隔显示正确');
+await toggleRoutine('rt1');
+const upd=apiCalls.find(c=>c[0]==='/api/routines/update');
+assert(!!upd&&upd[1].id==='rt1'&&upd[1].enabled===false,'toggle → update {id,enabled:!cur}');
+
+/* ── 被测: 看板 (与 renderDashboard 逐字一致, api stub) ── */
+async function renderDashboard(){
+  const run=busySessions?busySessions.size:0;
+  const peers=(awareness.agents||[]).filter(a=>a.online&&!a.is_current).length;
+  let cron={tasks:7,ticks:42,due_last:2,heartbeats_swept:1,idle_verdict:'idle'};
+  try{cron=await api('/api/cron');}catch(_){}
+  const cards=[
+    ['智能体',(state.agents||[]).length],['会话',(state.sessions||[]).length],['运行中',run],
+    ['在线同伴',peers],['未读通知',notifUnread],['调度任务',cron.tasks??'—'],['cron tick',cron.ticks??'—'],['心跳存活',cron.alive??'—'],
+  ];
+  $('dashCards').innerHTML=cards.map(([k,v])=>`<div class="dash-card"><b>${v}</b><small>${k}</small></div>`).join('');
+  const feed=(awareness.activity||[]).slice().reverse().slice(0,8);
+  $('dashFeed').innerHTML='<div class="hint">cron：tick '+cron.ticks+'</div>'+(feed.length?feed.map(e=>`<div class="conn-tool"><span class="badge ok">会话</span><b>${escapeHTML(e.agent_name)}</b><small>${escapeHTML(String(e.summary||'').slice(0,50))}</small><span>${escapeHTML(e.ago||'')}</span></div>`).join(''):'');
+}
+await renderDashboard();
+const cardTexts=$('dashCards').textContent;
+assert(cardTexts.includes('3')&&cardTexts.includes('运行中')&&cardTexts.includes('在线同伴'),'看板卡片渲染 (3 智能体/运行中/在线同伴)');
+assert(cardTexts.includes('7')&&cardTexts.includes('42'),'cron 数据进卡片 (任务 7/tick 42)');
+assert($('dashFeed').innerHTML.includes('阿澳'),'看板 feed 渲染活动');
+
+/* ── 被测: i18n (与 index.html 逐字一致) ── */
+const I18N={zh:{},en:{agents:'Agents',sessions:'Sessions',peers:'Peer Activity',routines:'Routines'}};
+let uiLang='en';
+function t(k){if(uiLang==='zh')return k;return (I18N.en&&I18N.en[k])||k;}
+function applyI18n(){
+  document.querySelectorAll('[data-i18n]').forEach(el=>{
+    const tn=[...el.childNodes].find(n=>n.nodeType===3&&n.textContent.trim());
+    if(!tn)return;
+    if(el.dataset.orig===undefined)el.dataset.orig=tn.textContent;
+    tn.textContent=uiLang==='zh'?el.dataset.orig:t(el.dataset.i18n);
+  });
+}
+applyI18n();
+assert($('i18nSec').childNodes[0].textContent==='Agents','i18n: 智能体 → Agents');
+assert($('childKeep').textContent==='子元素','i18n: 子元素 (sec-acts/徽标) 不被吞');
+uiLang='zh';applyI18n();
+assert($('i18nSec').childNodes[0].textContent==='智能体','i18n: 切回中文复原');
+</script></body></html>

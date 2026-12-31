@@ -811,6 +811,17 @@
   .nt-txt b{display:block;font-size:12px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .nt-txt small{display:block;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .nt-ago{flex:none;font-size:10.5px;color:var(--muted)}
+  /* 连接与工具面板 (2026-12-31) */
+  .conn-tool{display:flex;align-items:center;gap:6px;padding:3px 0}
+  .conn-tool b{font-size:12px;font-weight:500;white-space:nowrap}
+  .conn-tool small{color:var(--muted);font-size:11px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .badge{flex:none;font-size:9.5px;line-height:1;padding:2.5px 5px;border-radius:4px}
+  .badge.ok{color:#1a2e12;background:rgba(140,200,110,.25)}
+  .badge.warn{color:#3a2a05;background:rgba(230,180,80,.28)}
+  .dash-card{border:1px solid var(--line);border-radius:10px;padding:10px 8px;text-align:center}
+  .dash-card b{display:block;font-size:20px;font-weight:600}
+  .dash-card small{color:var(--muted);font-size:11px}
+  .rt-item.off{opacity:.55}
   /* 主题快速菜单 (2026-12-31): 第一栏主题小圆点点击弹出全量主题, 不再只能循环 */
   #themeMenu{min-width:170px}
   #themeMenu .tt-item .th-check{color:var(--accent,#c4d640);margin-left:auto;font-size:11px}
@@ -1169,6 +1180,7 @@
       <button id="collapseBtn" title="折叠侧边栏" aria-label="折叠侧边栏">☰</button>
     </div>
     <div class="side-actions">
+      <button class="icon-btn" id="dashBtn" title="看板总览（智能体/会话/运行/调度一屏）">📊</button>
       <button class="primary icon-btn" id="newAgentBtn" title="创建新智能体" aria-label="创建新智能体">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <rect x="4" y="8" width="16" height="12" rx="3"></rect>
@@ -1180,20 +1192,23 @@
     </div>
     <!-- 2026-10-30 (leo): 通讯录 / 群组 作为标签页放在「创建智能体」下面 -->
     <div class="side-tabs" id="sideTabs" role="tablist">
-      <button class="side-tab on" data-side="agents" role="tab" title="智能体"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 0 1-.9-3.8 8.38 8.38 0 0 1 8.5-8.5 8.5 8.5 0 0 1 8.5 8.5z"/></svg><span class="lbl">智能体</span></button>
-      <button class="side-tab" data-side="contacts" role="tab" title="通讯录"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg><span class="lbl">通讯录</span></button>
-      <button class="side-tab" data-side="groups" role="tab" title="群组"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span class="lbl">群组</span></button>
-      <button class="side-tab" data-side="world" role="tab" title="世界"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg><span class="lbl">世界</span></button>
+      <button class="side-tab on" data-side="agents" role="tab" title="智能体" data-i18n="agents"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 0 1-.9-3.8 8.38 8.38 0 0 1 8.5-8.5 8.5 8.5 0 0 1 8.5 8.5z"/></svg><span class="lbl">智能体</span></button>
+      <button class="side-tab" data-side="contacts" role="tab" title="通讯录" data-i18n="contacts"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg><span class="lbl">通讯录</span></button>
+      <button class="side-tab" data-side="groups" role="tab" title="群组" data-i18n="groups"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span class="lbl">群组</span></button>
+      <button class="side-tab" data-side="world" role="tab" title="世界" data-i18n="world"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg><span class="lbl">世界</span></button>
     </div>
     <div class="side-scroll">
       <!-- 2026-10-26: 桌面三栏第二栏 — 按第一栏模块显隐 (chat=智能体/会话, world=意图面板) -->
-      <div class="sec" id="secAgents" data-fold="agents">智能体</div>
+      <div class="sec" id="secAgents" data-fold="agents" data-i18n="agents">智能体</div>
       <div id="agents"></div>
       <!-- 同机同伴动态 (2026-12-31): 内部智能体互感知的 UI 面 — 谁最近干了什么 -->
-      <div class="sec peers-sec" id="secPeers" data-fold="peers">同伴动态<span class="sec-acts"><span id="peersCount" style="font-size:10.5px;color:var(--muted)"></span></span></div>
+      <div class="sec peers-sec" id="secPeers" data-fold="peers" data-i18n="peers">同伴动态<span class="sec-acts"><span id="peersCount" style="font-size:10.5px;color:var(--muted)"></span></span></div>
       <div id="peerActivity"></div>
-      <div class="sec" id="secSessions" data-fold="sessions">会话</div>
+      <div class="sec" id="secSessions" data-fold="sessions" data-i18n="sessions">会话</div>
       <div id="sessions"></div>
+      <!-- 例行任务 (2026-12-31): 持久化 routines.json, 调度复用 cron — 到期自动给智能体发提示词 -->
+      <div class="sec" id="secRoutines" data-fold="routines" data-i18n="routines">例行任务<span class="sec-acts"><button class="mini" id="routineAddBtn" title="新建例行任务" style="padding:1px 7px;font-size:11px">＋</button></span></div>
+      <div id="routinesList"></div>
       <div id="worldSideSlot">
         <div class="sec contacts-sec-head">世界卡片<span class="sec-acts"><span id="worldSideNote" style="font-size:10.5px;color:var(--muted)"></span></span></div>
         <div id="worldCardList"></div>
@@ -1451,7 +1466,7 @@
 </dialog>
 
 <dialog id="profileDlg">
-  <h3 style="margin:0 0 6px">设置</h3>
+  <h3 style="margin:0 0 6px" data-i18n="settings">设置</h3>
   <label>昵称</label><input id="profileName" />
   <label>头像（自动生成；也可上传图片）</label>
   <div class="avatars" id="avatarPresets"></div>
@@ -1473,6 +1488,9 @@
     <button id="settingsUpdateBtn" class="mini">检查更新</button>
     <!-- 2026-11-15: 钱包入口放在「用户页面」里（点左下角账号进入后可见） -->
     <button id="settingsWalletBtn" class="mini" title="钱包（智能体钱包 + 我的个人代币）">💰 钱包</button>
+    <!-- 2026-12-31 (用户: 智能体连接应用/工具): 连接与工具面板入口 -->
+    <button id="connBtn" class="mini" title="内置工具 / MCP 服务器 / 跨机连接">🔌 连接与工具</button>
+    <select id="langSel" class="mini" title="界面语言 / UI language" style="padding:3px 6px"><option value="zh">中文</option><option value="en">English</option></select>
   </div>
   <div class="settings-links" id="themePalette" style="flex-wrap:wrap" title="主题配色">
     <button class="mini" data-th="auto">跟随系统</button>
@@ -1498,9 +1516,59 @@
 
 <!-- 通知中心 (2026-12-31): 左下角铃铛弹出的通知面板 -->
 <dialog id="notifDlg">
-  <h3 style="margin:0 0 6px">通知中心</h3>
+  <h3 style="margin:0 0 6px" data-i18n="notif">通知中心</h3>
   <div id="notifList" style="max-height:420px;overflow:auto;display:flex;flex-direction:column;gap:4px;min-width:300px"></div>
   <div class="row" style="margin-top:10px"><button onclick="document.getElementById('notifDlg').close()">关闭</button></div>
+</dialog>
+
+<!-- 连接与工具 (2026-12-31, 用户: 智能体连接应用/工具) —
+     内置工具清单 (真源 Harness builtin_tool_defs, 门禁口径原样展示) + MCP 服务器配置 (真源 mcp.json) + 跨机连接 -->
+<dialog id="connDlg">
+  <h3 style="margin:0 0 6px" data-i18n="connTools">连接与工具</h3>
+  <div style="max-height:60vh;overflow:auto;padding-right:4px">
+    <details open>
+      <summary style="cursor:pointer;font-weight:500">🔌 内置工具（Harness 门禁）</summary>
+      <div id="connTools" style="font-size:12px"><div class="hint">加载中…</div></div>
+    </details>
+    <details open style="margin-top:10px">
+      <summary style="cursor:pointer;font-weight:500">🕸 MCP 服务器（应用/工具连接）</summary>
+      <div id="connMcp" style="font-size:12px"><div class="hint">加载中…</div></div>
+      <div class="row" style="gap:6px;margin-top:8px;align-items:center">
+        <input id="mcpName" placeholder="名称 (如 filesystem)" style="width:130px" />
+        <input id="mcpCmd" placeholder="命令 (如 npx @modelcontextprotocol/server-fs)" style="flex:1" />
+        <input id="mcpArgs" placeholder="参数 (JSON 数组或空格分隔)" style="flex:1" />
+        <button class="mini" id="mcpAddBtn">添加</button>
+      </div>
+      <div class="hint">写入全局 ~/.bolloon/mcp.json · 运行中的智能体用 <b>/reload-mcp</b> 重载后生效；调用时仍走 Harness fail-closed 门禁</div>
+    </details>
+    <details style="margin-top:10px">
+      <summary style="cursor:pointer;font-weight:500">🌍 跨机连接（目录对端）</summary>
+      <div id="connPeers" style="font-size:12px"><div class="hint">加载中…</div></div>
+    </details>
+  </div>
+  <div class="row" style="margin-top:10px"><button onclick="document.getElementById('connDlg').close()">关闭</button></div>
+</dialog>
+
+<!-- 看板 (2026-12-31): 智能体/会话/运行状态/感知/调度 一屏总览 -->
+<dialog id="dashDlg" style="min-width:520px">
+  <h3 style="margin:0 0 6px" data-i18n="dashboard">看板</h3>
+  <div id="dashCards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px"></div>
+  <div id="dashFeed" style="margin-top:12px;max-height:260px;overflow:auto"></div>
+  <div class="row" style="margin-top:10px"><button onclick="document.getElementById('dashDlg').close()">关闭</button><button class="mini" id="dashRefresh">刷新</button></div>
+</dialog>
+
+<!-- 例行任务新建/编辑 (2026-12-31) -->
+<dialog id="routineDlg">
+  <h3 style="margin:0 0 6px" id="routineDlgTitle">新建例行任务</h3>
+  <label>任务名称</label><input id="rtName" placeholder="如 每小时巡查构建" />
+  <label>提示词（到期后发给智能体）</label>
+  <textarea id="rtPrompt" rows="3" placeholder="如 检查 A100 构建日志，有报错就分析原因并汇报"></textarea>
+  <div class="row" style="gap:6px;align-items:center">
+    <div style="flex:1"><label>间隔（分钟）</label><input id="rtInterval" type="number" min="1" value="30" style="width:100%" /></div>
+    <div style="flex:2"><label>执行智能体（空 = 当前）</label><select id="rtAgent" style="width:100%"><option value="">当前智能体</option></select></div>
+  </div>
+  <div class="hint">到期自动把提示词发给该智能体最新会话，回复照常落账；调度复用 cron（30s 粒度）</div>
+  <div class="row" style="margin-top:10px"><button onclick="document.getElementById('routineDlg').close()">取消</button><button class="primary" id="rtSave">保存</button></div>
 </dialog>
 
 <dialog id="modelDlg">
@@ -1834,8 +1902,13 @@ async function boot(){
   state.phone=(p.status==='fulfilled'&&p.value)?p.value:{bound:false};
   try{await loadAvatarFamilies();}catch(_){}
   try{renderAll();}catch(e){console.warn('补齐渲染:',e);}
-  // 同机同伴感知 (2026-12-31): 首屏拉一次, 之后 5s 轮询 (不阻塞首屏)
+  // 同机同伴感知 (2026-12-31): 首屏拉一次, 之后 SSE 推送刷新 (不阻塞首屏)
   try{loadAwareness();}catch(_){}
+  // 2026-12-31 (用户五连): 拖拽顺序 / 例行任务 / 拖拽绑定 / i18n 首刷
+  try{(async()=>{const j=await api('/api/agents/order');if(j&&j.order)state.agentOrder=j.order;renderSidebar();})();}catch(_){}
+  try{wireAgentDrag();}catch(_){}
+  try{loadRoutines();}catch(_){}
+  try{applyI18n();}catch(_){}
 }
 
 function renderAll(){ renderUpdate(); renderSidebar(); renderHeader(); renderChat(); renderModel(); renderRoomControls(); try{bindFolds();}catch(_){/* 折叠绑定失败不影响主渲染 */} }
@@ -2222,10 +2295,14 @@ function renderSidebar(){
   // 同机同伴感知 (2026-12-31): /api/agents/awareness — 在场点 + 最近活动副标题
   const awMap={};
   (awareness.agents||[]).forEach(x=>{awMap[x.id]=x;});
+  // 2026-12-31 (侧栏拖拽): 显式拖过的顺序优先 (state.agentOrder), 未拖过的组内仍按最新在前
+  const orderIdx=id=>{const i=(state.agentOrder||[]).indexOf(id);return i<0?Number.MAX_SAFE_INTEGER:i;};
   const agentsSorted=state.agents.slice().sort((a,b)=>{
     const pa=pinnedIds.indexOf(a.id), pb=pinnedIds.indexOf(b.id);
     const wa=pa<0?Number.MAX_SAFE_INTEGER:pa, wb=pb<0?Number.MAX_SAFE_INTEGER:pb;
     if(wa!==wb)return wa-wb;                       // 置顶在前 (按置顶顺序)
+    const oa=orderIdx(a.id), ob=orderIdx(b.id);
+    if(oa!==ob)return oa-ob;                       // 拖拽显式顺序次之
     return lastTsOfAgent(b.id)-lastTsOfAgent(a.id); // 组内: 最新的往前顶
   });
   $('agents').innerHTML=agentsSorted.map(a=>{
@@ -2239,7 +2316,7 @@ function renderSidebar(){
         :`${info.last.ago} · ${escapeHTML(String(info.last.summary||'').slice(0,30))}`)
       :`${a.did.slice(0,20)}…`;
     return `
-    <div class="item ${a.id===state.active_agent_id?'active':''}" onclick="pickAgent('${a.id}')">
+    <div class="item ${a.id===state.active_agent_id?'active':''}" data-agent-drag="${escapeHTML(a.id)}" draggable="true" onclick="pickAgent('${a.id}')">
       <div class="ava" title="编辑名字和头像" onclick="event.stopPropagation();editAgent('${a.id}')">${avaHTML(a.avatar,a.id)}${dot}</div>
       <div class="txt"><b>${escapeHTML(a.name)}</b><small>${sub}</small></div>
       <button class="dots" title="智能体设置" onclick="openAgentMenu(event,'${a.id}')">⋯</button>
@@ -3377,6 +3454,7 @@ function askText(title,value,hint){
   });
 }
 
+$('connBtn').onclick=()=>{document.getElementById('profileDlg').close();openConnDlg();};
 function openAgentMenu(e,id){
   e.stopPropagation();
   menuAgentId=id;
@@ -3579,9 +3657,10 @@ function openSessionMenu(e,id){
     <button onclick="renameSession()">重命名</button>
     <button onclick="deleteSession()">删除</button>
     <button onclick="pinSession()">${s&&s.pinned?'取消固定':'固定'}</button>
-    <button onclick="shareSession(menuSessionId)">分享</button>`;
+    <button onclick="shareSession(menuSessionId)">分享</button>
+    <button onclick="openModelPool()">模型绑定（本会话）</button>`;
   m.classList.remove('hidden');
-  const w=170,h=170;
+  const w=170,h=210;
   m.style.left=Math.min(e.clientX,innerWidth-w)+'px';
   m.style.top=Math.min(e.clientY,innerHeight-h)+'px';
 }
@@ -3792,6 +3871,196 @@ function openSettings(){
 $('account').onclick=openSettings;
 // 通知中心 (2026-12-31): 左下角铃铛 — 打开面板清零未读
 $('notifBtn').onclick=(e)=>{e.stopPropagation();notifUnread=0;renderNotifBtn();renderNotifList();$('notifDlg').showModal();};
+
+/* ── 连接与工具面板 (2026-12-31) — 内置工具 / MCP / 跨机连接, 真源在后端, 这里只看与配 ── */
+async function openConnDlg(){
+  $('connDlg').showModal();
+  loadConnTools();loadConnMcp();loadConnPeers();
+}
+const EFF_LABEL={read:'📖 只读',write:'✍ 写入',shell:'⌨ 命令行',network:'🌐 网络',payment:'💰 支付',scratch:'🧪 临时脚本'};
+async function loadConnTools(){
+  const box=$('connTools');
+  const j=await api('/api/agent/tools').catch(()=>null);
+  if(!j||!j.ok||!j.tools){box.innerHTML='<div class="hint">拉取失败（后端不可用）</div>';return;}
+  const groups={};
+  j.tools.forEach(t=>{(groups[t.effect]=groups[t.effect]||[]).push(t);});
+  box.innerHTML=`<div class="hint" style="margin:4px 0">共 ${j.count} 个内置工具 · 真源 = Harness builtin_tool_defs：<b style="color:#6dd58c">自动放行</b> = 只读默认门开；<b style="color:#e0b04c">需授权</b> = 调用时要过显式授权门（fail-closed）</div>`+
+    Object.entries(groups).map(([eff,ts])=>`
+    <details ${eff==='read'?'open':''} style="margin:6px 0">
+      <summary style="cursor:pointer">${EFF_LABEL[eff]||eff} · ${ts.length} 个</summary>
+      <div style="padding:4px 0 4px 12px">${ts.map(t=>`
+        <div class="conn-tool"><span class="badge ${t.default_allowed?'ok':'warn'}">${t.default_allowed?'自动放行':'需授权'}</span><b>${escapeHTML(t.name)}</b><small>${escapeHTML(String(t.description||'').slice(0,64))}</small></div>`).join('')}
+      </div>
+    </details>`).join('');
+}
+async function loadConnMcp(){
+  const box=$('connMcp');
+  const j=await api('/api/agent/mcp').catch(()=>null);
+  if(!j||!j.ok){box.innerHTML='<div class="hint">拉取失败</div>';return;}
+  box.innerHTML=j.count
+    ?`<div class="hint" style="margin:4px 0">${j.count} 个已配置 (全局 + 项目合并)</div>`+j.servers.map(s=>`
+      <div class="conn-tool"><span class="badge ${s.source==='global'?'ok':'warn'}">${s.source==='global'?'全局':'项目'}</span><b>${escapeHTML(s.name)}</b><small>${escapeHTML(s.command||s.url||'')}${(Array.isArray(s.args)&&s.args.length)?' '+escapeHTML(s.args.join(' ')):''}</small></div>`).join('')
+    :'<div class="hint">还没有配置 MCP 服务器 — 下面添加一个，或手写 ~/.bolloon/mcp.json</div>';
+}
+$('mcpAddBtn').onclick=async()=>{
+  const name=$('mcpName').value.trim(),cmd=$('mcpCmd').value.trim(),argsRaw=$('mcpArgs').value.trim();
+  let args=[];
+  if(argsRaw){try{const p=JSON.parse(argsRaw);if(Array.isArray(p))args=p;else args=argsRaw.split(/\s+/);}catch(_){args=argsRaw.split(/\s+/);}}
+  const j=await api('/api/agent/mcp',{method:'POST',body:JSON.stringify({name,command:cmd,args})}).catch(e=>({ok:false,error:e.message}));
+  if(j.ok){toast('已添加 '+name+' · /reload-mcp 后生效');$('mcpName').value='';$('mcpCmd').value='';$('mcpArgs').value='';loadConnMcp();}
+  else toast('添加失败：'+(j.error||'未知错误'));
+};
+async function loadConnPeers(){
+  const box=$('connPeers');
+  const j=await api('/api/directory/peers').catch(()=>null);
+  const peers=(j&&j.peers)||[];
+  box.innerHTML=peers.length
+    ?peers.map(p=>`<div class="conn-tool"><span class="badge ok">对端</span><b>${escapeHTML(p.name||p.url||'')}</b><small>${escapeHTML(p.url||'')}</small></div>`).join('')
+    :'<div class="hint">还没有跨机对端 — 通讯录里用「连接码」交换名片后出现在这里</div>';
+}
+
+/* ── 智能体侧栏拖拽排序 (2026-12-31, 用户: 侧栏支持拖拽) — 拖完落盘 /api/agents/order ── */
+let dragAgentId=null;
+function wireAgentDrag(){
+  const box=$('agents');if(!box||box.__dragWired)return;box.__dragWired=true;
+  box.addEventListener('dragstart',e=>{
+    const it=e.target.closest('[data-agent-drag]');if(!it)return;
+    dragAgentId=it.dataset.agentDrag;
+    if(e.dataTransfer)e.dataTransfer.effectAllowed='move';
+  });
+  box.addEventListener('dragover',e=>{e.preventDefault();});
+  box.addEventListener('drop',async e=>{
+    e.preventDefault();
+    const it=e.target.closest('[data-agent-drag]');
+    if(!it||!dragAgentId||it.dataset.agentDrag===dragAgentId)return;
+    const ids=[...box.querySelectorAll('[data-agent-drag]')].map(x=>x.dataset.agentDrag);
+    const from=ids.indexOf(dragAgentId),to=ids.indexOf(it.dataset.agentDrag);
+    if(from<0||to<0)return;
+    ids.splice(to,0,...ids.splice(from,1));
+    dragAgentId=null;
+    // 置顶的不参与拖拽排序 (它们永远在最前, 由 agent_pin 管)
+    const pinned=new Set(state.agent_pin||[]);
+    const order=ids.filter(x=>!pinned.has(x));
+    try{
+      const j=await api('/api/agents/order',{method:'POST',body:JSON.stringify({ids:order})});
+      if(j.ok){state.agentOrder=order;renderSidebar();}
+    }catch(_){/* 排序失败不打扰 */}
+  });
+}
+
+/* ── 例行任务 (2026-12-31, 用户) — 复用 cron: 到期自动给智能体发提示词 ── */
+let routinesCache=[], editingRoutineId=null;
+async function loadRoutines(){
+  const j=await api('/api/routines').catch(()=>null);
+  routinesCache=(j&&j.routines)||[];
+  renderRoutines();
+}
+function renderRoutines(){
+  const box=$('routinesList');if(!box)return;
+  box.innerHTML=routinesCache.length?routinesCache.map(r=>`
+    <div class="item rt-item${r.enabled?'':' off'}" data-rt="${escapeHTML(r.id)}">
+      <div class="txt"><b>${escapeHTML(r.name)}</b><small>${r.interval_min} 分钟一轮 · ${r.last_run_ms?agoOf(r.last_run_ms)+' 跑过':'还没跑过'}${r.enabled?'':' · 已停'}</small></div>
+      <button class="dots" title="${r.enabled?'停止':'启用'}" onclick="toggleRoutine('${escapeHTML(r.id)}')">${r.enabled?'⏸':'▶'}</button>
+      <button class="dots" title="删除" onclick="deleteRoutine('${escapeHTML(r.id)}')">🗑</button>
+    </div>`).join(''):'<div class="hint" style="padding:4px 10px;font-size:11.5px">还没有例行任务 · 到期会自动给智能体发提示词跑一轮</div>';
+}
+async function toggleRoutine(id){
+  const r=routinesCache.find(x=>x.id===id);if(!r)return;
+  try{await api('/api/routines/update',{method:'POST',body:JSON.stringify({id,enabled:!r.enabled})});}catch(_){}
+  loadRoutines();
+}
+async function deleteRoutine(id){
+  try{await api('/api/routines/delete',{method:'POST',body:JSON.stringify({id})});}catch(_){}
+  loadRoutines();
+}
+function openRoutineDlg(r){
+  editingRoutineId=r?r.id:null;
+  $('routineDlgTitle').textContent=r?'编辑例行任务':'新建例行任务';
+  $('rtName').value=r?r.name:'';
+  $('rtPrompt').value=r?r.prompt:'';
+  $('rtInterval').value=r?r.interval_min:30;
+  const sel=$('rtAgent');
+  sel.innerHTML='<option value="">当前智能体</option>'+(state.agents||[]).map(a=>`<option value="${escapeHTML(a.id)}"${r&&r.agent_id===a.id?' selected':''}>${escapeHTML(a.name)}</option>`).join('');
+  document.getElementById('routineDlg').showModal();
+}
+$('routineAddBtn').onclick=()=>openRoutineDlg(null);
+$('rtSave').onclick=async()=>{
+  const name=$('rtName').value.trim(),prompt=$('rtPrompt').value.trim();
+  const interval_min=Math.max(1,parseInt($('rtInterval').value,10)||30);
+  const agent_id=$('rtAgent').value;
+  if(!name||!prompt){toast('名称和提示词都要填');return;}
+  try{
+    if(editingRoutineId){
+      await api('/api/routines/update',{method:'POST',body:JSON.stringify({id:editingRoutineId,name,prompt,interval_min,agent_id})});
+      toast('已更新 '+name);
+    }else{
+      const j=await api('/api/routines',{method:'POST',body:JSON.stringify({name,prompt,interval_min,agent_id})});
+      if(j.ok)toast('已创建 '+name+' · '+interval_min+' 分钟一轮');
+    }
+    document.getElementById('routineDlg').close();
+    loadRoutines();
+  }catch(e){toast('保存失败：'+e.message);}
+};
+
+/* ── 看板 (2026-12-31, 用户) — 智能体/会话/运行/感知/调度 一屏总览 ── */
+async function openDashboard(){
+  document.getElementById('dashDlg').showModal();
+  renderDashboard();
+}
+async function renderDashboard(){
+  const run=(typeof busySessions!=='undefined'&&busySessions)?busySessions.size:0;
+  const peers=(awareness.agents||[]).filter(a=>a.online&&!a.is_current).length;
+  let cron={};
+  try{cron=await api('/api/cron');}catch(_){}
+  const cards=[
+    ['智能体',(state.agents||[]).length],
+    ['会话',(state.sessions||[]).length],
+    ['运行中',run],
+    ['在线同伴',peers],
+    ['未读通知',notifUnread],
+    ['调度任务',cron.tasks??'—'],
+    ['cron tick',cron.ticks??'—'],
+    ['心跳存活',cron.alive??'—'],
+  ];
+  $('dashCards').innerHTML=cards.map(([k,v])=>`<div class="dash-card"><b>${v}</b><small>${k}</small></div>`).join('');
+  const feed=(awareness.activity||[]).slice().reverse().slice(0,8);
+  $('dashFeed').innerHTML=`<div class="hint" style="margin-bottom:6px">cron：tick ${cron.ticks??'—'} · 上轮到期 ${cron.due_last??'—'} · 心跳扫描 ${cron.heartbeats_swept??'—'} · 空闲判定 ${cron.idle_verdict??'—'}</div>`+
+    (feed.length?feed.map(e=>`<div class="conn-tool"><span class="badge ok">${({session_reply:'会话',group_turn:'商议',group_terminate:'散会'})[e.kind]||'活动'}</span><b>${escapeHTML(e.agent_name||e.agent_id)}</b><small>${escapeHTML(String(e.summary||'').slice(0,50))}</small><span class="nt-ago">${escapeHTML(e.ago||'')}</span></div>`).join(''):'<div class="hint">暂无活动记录</div>');
+}
+$('dashBtn').onclick=openDashboard;
+$('dashRefresh').onclick=renderDashboard;
+
+/* ── i18n (2026-12-31, 用户: 中英双语) — 静态界面文案字典; 动态内容 (人名/摘要) 不翻 ── */
+const I18N={
+  zh:{}, // 中文是原文, 兜底空字典
+  en:{
+    agents:'Agents',sessions:'Sessions',peers:'Peer Activity',routines:'Routines',
+    worldCards:'World Cards',contacts:'Contacts',groups:'Groups',world:'World',
+    settings:'Settings',notif:'Notifications',connTools:'Connections & Tools',
+    dashboard:'Dashboard',newAgent:'New Agent',theme:'Theme',
+    login:'Login / Phone binding',quota:'Quota',models:'Models',wallet:'Wallet',
+  },
+};
+let uiLang='zh';
+try{uiLang=localStorage.getItem('bolloon.lang')||'zh';}catch(_){}
+function t(k){if(uiLang==='zh')return k;return (I18N.en&&I18N.en[k])||k;}
+function applyI18n(){
+  document.querySelectorAll('[data-i18n]').forEach(el=>{
+    // 只替换首个非空文本节点 (保住 sec 标题里的 sec-acts 子元素)
+    const tn=[...el.childNodes].find(n=>n.nodeType===3&&n.textContent.trim());
+    if(!tn)return;
+    // 中文是原文 — 首次见到时记住原文, 切回中文时能复原 (否则 t() 只能回 key)
+    if(el.dataset.orig===undefined)el.dataset.orig=tn.textContent;
+    tn.textContent=uiLang==='zh'?el.dataset.orig:t(el.dataset.i18n);
+  });
+}
+$('langSel').value=uiLang;
+$('langSel').onchange=()=>{
+  uiLang=$('langSel').value;
+  try{localStorage.setItem('bolloon.lang',uiLang);}catch(_){}
+  applyI18n();
+  toast(uiLang==='zh'?'已切换到中文':'Switched to English');
+};
 $('settingsBtn').onclick=(e)=>{e.stopPropagation();openSettings();};
 $('settingsModelBtn').onclick=()=>{document.getElementById('profileDlg').close();document.getElementById('modelDlg').showModal();loadModelOptions();};
 $('settingsUpdateBtn').onclick=async()=>{
