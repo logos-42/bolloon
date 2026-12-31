@@ -2961,6 +2961,13 @@ struct CliObserver<'a> {
     names: tokio::sync::Mutex<Vec<String>>,
     /// 工具开跑前已吐的字数 (工具结束后恢复思考态, 字数不倒退)
     prev_chars: std::sync::atomic::AtomicUsize,
+    /// 轮次分组 (2026-12-31 对齐 web 端): 跨轮持久累积「轮次头 + 该轮工具行」,
+    /// 展开时旧轮收起、最新轮展开 (fold.rs render 分组渲染)
+    fold_items: tokio::sync::Mutex<Vec<String>>,
+    /// 累计步数 (跨轮; fold head 显示总步数)
+    step_total: std::sync::atomic::AtomicUsize,
+    /// 累计耗时 (跨轮, ms; fold head suffix)
+    ms_total: std::sync::atomic::AtomicU64,
 }
 
 impl<'a> CliObserver<'a> {
@@ -2971,6 +2978,9 @@ impl<'a> CliObserver<'a> {
             total: std::sync::atomic::AtomicUsize::new(0),
             names: tokio::sync::Mutex::new(vec![]),
             prev_chars: std::sync::atomic::AtomicUsize::new(0),
+            fold_items: tokio::sync::Mutex::new(vec![]),
+            step_total: std::sync::atomic::AtomicUsize::new(0),
+            ms_total: std::sync::atomic::AtomicU64::new(0),
         }
     }
     fn tool_count(&self) -> u32 {
@@ -3084,14 +3094,13 @@ impl<'a> bolloon_agent::kernel_loop::LoopObserver for CliObserver<'a> {
         }
     }
 
-    async fn on_turn_end(&self, _turn: u32, step: &bolloon_agent::kernel_loop::LoopStep) {
+    async fn on_turn_end(&self, turn: u32, step: &bolloon_agent::kernel_loop::LoopStep) {
         let facts: Vec<ToolFact> = std::mem::take(&mut *self.facts.lock().await);
         if facts.is_empty() {
             return;
         }
-        let total = step.tool_calls.len().max(facts.len());
         let cols = { self.ui.lock().await.chrome.cols };
-        let mut lines: Vec<String> = vec![tui::panel::render_tool_calls_header(total)];
+        let mut lines: Vec<String> = vec![tui::panel::render_tool_calls_header(facts.len())];
         for (i, f) in facts.iter().enumerate() {
             let tc = step.tool_calls.iter().find(|c| c.id == f.id);
             let item = tui::panel::ToolCallListItem {
@@ -3110,20 +3119,34 @@ impl<'a> bolloon_agent::kernel_loop::LoopObserver for CliObserver<'a> {
                         .or_else(|| Some(f.output.clone()))
                 },
             };
-            lines.push(tui::panel::render_tool_call_list_item(&item, i, total));
+            lines.push(tui::panel::render_tool_call_list_item(&item, i, facts.len()));
             // 编辑类工具: 把 diff **节选**直接打在工具行下面 (改动看得见, 不靠"已替换"三个字)
             if f.ok {
                 lines.extend(tui::panel::render_diff_excerpt(&f.output, cols, 24));
             }
         }
+        let ms: u64 = facts.iter().map(|f| f.ms).sum();
+        let total = self
+            .step_total
+            .fetch_add(facts.len(), std::sync::atomic::Ordering::Relaxed)
+            + facts.len();
+        self.ms_total
+            .fetch_add(ms, std::sync::atomic::Ordering::Relaxed);
         let mut ui = self.ui.lock().await;
-        // 折叠栏打进历史区 (横线上方 scrollback); 状态行只留 spinner+Thinking。
-        let detail: Vec<String> = lines.iter().skip(1).cloned().collect();
-        ui.chrome.fold_tools.update_count(total, detail.clone());
-        let fold_line = ui.chrome.fold_tools.render(ui.chrome.cols)[0].clone();
-        let mut to_print = vec![fold_line];
+        // 轮次分组 (2026-12-31 对齐 web 端 stageGroupsHTML): 跨轮持久累积
+        // 「▸ 第 N 轮 · X 步 · Ys」头 + 该轮工具行; 展开时旧轮收起、最新轮展开 (fold.rs 渲染)
+        let mut all = self.fold_items.lock().await;
+        all.push(tui::fold::turn_header(turn, facts.len(), ms));
+        all.extend(lines.iter().skip(1).cloned());
+        let dur_s = self.ms_total.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0;
+        ui.chrome
+            .fold_tools
+            .update_count(total, all.clone());
+        ui.chrome.fold_tools.set_suffix(format!("{dur_s:.1}s"));
+        let rendered = ui.chrome.fold_tools.render(ui.chrome.cols);
+        let mut to_print = vec![rendered[0].clone()];
         if ui.chrome.fold_tools.expanded() {
-            to_print.extend(lines.iter().skip(1).cloned());
+            to_print.extend(rendered.into_iter().skip(1));
         }
         if ui.full {
             ui.chrome.print_above(&to_print);
@@ -3563,6 +3586,20 @@ fn refresh_status(chrome: &mut tui::Chrome, sess: &chat_command::ChatSession) {
     chrome.status.model = model;
     chrome.status.agent = sess.channel.clone();
     chrome.status.title = sess.title.clone();
+    // 同伴在场 (2026-12-31 互感知进主屏): 与 dashboard / web awareness 同一真源,
+    // 只数同伴 (排除自己)。读失败按 0 处理 (不显示段, 不编数)。
+    chrome.status.peers = {
+        let home_root = bolloon_agent::home::BolloonHome::resolve().root().to_path_buf();
+        let v = bolloon_agent::roster::agents_awareness_json(&home_root, &sess.agent_id);
+        v["agents"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter(|a| a["is_current"].as_bool() != Some(true))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
 }
 
 /// 把几行文本送进历史区 (全屏) 或 stdout (非 TTY)

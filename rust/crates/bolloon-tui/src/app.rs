@@ -50,7 +50,7 @@ use crate::completion::{
 };
 use crate::compose::{Compose, EditAction, editor_row, resolve_action};
 use crate::select::{parse_keys, read_key_raw};
-use crate::theme::{C_ACCENT, C_BORDER_BRIGHT, C_DIM, C_MUTED, C_WARN, RESET};
+use crate::theme::{C_ACCENT, C_BORDER_BRIGHT, C_DIM, C_MUTED, C_OK, C_WARN, RESET};
 use crate::width::{
     disp_width, disp_width_safe, pad_to_width, term_height, term_width, truncate_safe,
 };
@@ -194,6 +194,8 @@ pub struct StatusBar {
     pub title: String,
     /// 会话开始时刻 (用来算真实任务持续时间 `⏱`)
     pub session_started: Option<Instant>,
+    /// 同机同伴数 (2026-12-31 互感知进主屏: 与 dashboard / web awareness 同一真源; 0 = 只有自己不显示)
+    pub peers: usize,
 }
 
 impl StatusBar {
@@ -209,6 +211,10 @@ impl StatusBar {
         }
         if !self.agent.is_empty() {
             segs.push(format!("{C_MUTED}@{}{RESET}", self.agent));
+        }
+        // 同伴在场 (互感知进主屏): `● N 同伴` 绿点, 0 时不显示 (不摆 0 冒充)
+        if self.peers > 0 {
+            segs.push(format!("{C_OK}●{RESET} {C_DIM}{} 同伴{RESET}", self.peers));
         }
         if self.stats.ctx_tokens > 0 {
             segs.push(ctx_segment(self.stats.ctx_tokens, self.ctx_limit()));
@@ -1764,6 +1770,23 @@ mod tests {
         assert!(plain.contains("◷ 9.5s"), "{plain}");
         assert!(plain.contains("↑ ≈108 t/s"), "{plain}");
         assert!(plain.contains("⏱"), "会话时长是真的就显示: {plain}");
+    }
+
+    /// 同伴在场段 (2026-12-31 互感知进主屏): 有同伴显示 `● N 同伴`; 0 = 只有自己不摆 0
+    #[test]
+    fn peers_show_in_model_row_only_when_present() {
+        let mut c = Chrome::new(30, 140);
+        c.status.model = "kimi-k3".into();
+        c.status.peers = 2;
+        let plain = crate::width::strip_ansi(&c.status.render_model_row(140));
+        assert!(plain.contains("● 2 同伴"), "有同伴要显示: {plain}");
+
+        c.status.peers = 0;
+        let plain0 = crate::width::strip_ansi(&c.status.render_model_row(140));
+        assert!(
+            !plain0.contains("同伴"),
+            "只有自己时不显示同伴段: {plain0}"
+        );
     }
 
     /// 给了真实容量才画 `303k/1M` 与进度条 (否则只说 ctx 303k)
