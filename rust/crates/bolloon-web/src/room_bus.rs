@@ -541,6 +541,7 @@ pub fn spawn_reports(
                     if summary.is_empty() { "群轮次结束" } else { &summary },
                     None, // 群轮次无单一会话来源, 前端不可点跳转
                 );
+                crate::native::notify_roster_change(); // SSE: 新活动
             }
             if !clean.is_empty() {
                 if let Err(e) =

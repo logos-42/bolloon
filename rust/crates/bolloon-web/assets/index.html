@@ -2383,7 +2383,7 @@ function jumpPeer(aid,sid){
   toast('那条对话不在当前列表里（可能来自别的进程）');
 }
 
-// 同机同伴感知轮询 (3s): 只拉一个轻量只读接口, 失败静默
+// 同机同伴感知 (SSE 推送 + 30s 兜底轮询): 失败静默
 let awareness={agents:[],activity:[]};
 async function loadAwareness(){
   try{ const j=await api('/api/agents/awareness'); if(j&&j.agents)awareness=j; }
@@ -3048,9 +3048,30 @@ async function buyContributionService(){
 }
 setTimeout(refreshContributionBalance,2200);
 setInterval(refreshContributionBalance,60000);
-// 同机同伴感知轮询 (2026-12-31): 15s → 5s → 3s (用户: 5s 还嫌慢) — 接口只读本地文件尾部极轻量,
-// 3s 让在场点/同伴动态/顶部活动灯的状态近实时; 失败静默维持旧值
-setInterval(loadAwareness,3000);
+// 同机同伴感知轮询 (2026-12-31): 15s → 5s → 3s → **SSE 推送** (用户: 轮询换成推送) —
+// /api/agents/events 是 SSE 流, 服务端在活动写入/名册变化时 notify, 前端收到即刷新 (400ms 防抖)。
+// 保留 30s 兜底轮询: CLI/TUI 在别的进程直接写活动文件, SSE 收不到它们的变化。
+let awDebounce=null, awFallback=null;
+function scheduleAwarenessRefresh(){
+  clearTimeout(awDebounce);
+  awDebounce=setTimeout(loadAwareness,400);
+}
+function initAwarenessStream(){
+  if(!window.EventSource)return;
+  try{
+    const es=new EventSource('/api/agents/events');
+    es.onmessage=()=>scheduleAwarenessRefresh();
+    es.onerror=()=>{ // 断线: EventSource 自带重连; 只有彻底 CLOSED 才起兜底轮询
+      if(es.readyState===EventSource.CLOSED)startAwarenessFallback();
+    };
+  }catch(_){startAwarenessFallback();}
+}
+function startAwarenessFallback(){
+  if(awFallback)return;
+  awFallback=setInterval(loadAwareness,3000);
+}
+initAwarenessStream();
+setInterval(loadAwareness,30000); // 兜底: 外部进程 (CLI/TUI) 的活动写入 SSE 看不见
 // 下次打开沿用上一次的会话/智能体模型绑定 (网页与终端读同一份 model-bindings.json)
 setTimeout(async()=>{await loadModelBindings();applySessionBindingLabel();},1800);
 setInterval(loadModelBindings,60000);

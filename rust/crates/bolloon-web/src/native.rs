@@ -1090,6 +1090,7 @@ pub async fn create_agent(
     fs.agents.push(agent.clone());
     fs.sessions.push(session.clone());
     fs.save(&data_dir());
+    notify_roster_change(); // SSE: 名册加了新智能体
     Json(serde_json::json!({ "agent": agent, "session": session }))
 }
 
@@ -1120,6 +1121,7 @@ pub async fn update_agent(
     }
     let a = a.clone();
     fs.save(&data_dir());
+    notify_roster_change(); // SSE: 名册变了, 前端感知即时刷新
     Json(serde_json::to_value(a).unwrap())
 }
 
@@ -1150,6 +1152,7 @@ pub async fn set_active(
         "active_session_id": fs.active_session_id,
     });
     fs.save(&data_dir());
+    notify_roster_change(); // SSE: 在场/is_current 变了
     Json(out)
 }
 
@@ -3328,6 +3331,7 @@ async fn remember_turn(
                     &summary,
                     Some(&sid),
                 );
+                notify_roster_change(); // SSE: 新活动, 前端感知即时刷新
             }
         }
     }
@@ -11098,6 +11102,53 @@ pub async fn agents_awareness(State(st): State<AppState>) -> Json<serde_json::Va
     Json(bolloon_agent::roster::agents_awareness_json(&home, &current))
 }
 
+// ── SSE: /api/agents/events (2026-12-31, 用户: 替换前端轮询) ──
+// 任何名册/活动变化 (web 回合结束、群轮次、agent 增删改置顶) 都 notify 一次,
+// 前端 EventSource 收到即刷新感知, 不再固定频率轮询。
+// 注意: CLI/TUI 在别的进程直接写活动文件, SSE 收不到 —— 前端保留一个 30s 兜底轮询。
+static ACTIVITY_BUS: std::sync::OnceLock<tokio::sync::broadcast::Sender<u64>> =
+    std::sync::OnceLock::new();
+
+/// 名册/活动变了, 喊一嗓子所有 SSE 订阅者 (best-effort; 无订阅者/总线满都忽略)
+pub fn notify_roster_change() {
+    let tx = ACTIVITY_BUS.get_or_init(|| tokio::sync::broadcast::channel(64).0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let _ = tx.send(now);
+}
+
+/// GET /api/agents/events — SSE 流; 每条消息带最新时间戳, 前端据此刷新 awareness
+pub async fn agents_events() -> Sse<impl futures::Stream<Item = Result<Event, std::convert::Infallible>>> {
+    let rx = ACTIVITY_BUS
+        .get_or_init(|| tokio::sync::broadcast::channel(64).0)
+        .subscribe();
+    let stream = futures::stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(ts) => {
+                    return Some((
+                        Ok::<_, std::convert::Infallible>(
+                            Event::default().data(ts.to_string()),
+                        ),
+                        rx,
+                    ));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                    // 订阅者处理不过来掉了几条 — 不重要, 立刻补发一条让前端全量刷新
+                    tracing::debug!(dropped = n, "awareness SSE lagged");
+                    return Some((Ok(Event::default().data("refresh")), rx));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    return None;
+                }
+            }
+        }
+    });
+    Sse::new(stream).keep_alive(axum::response::sse::KeepAlive::default())
+}
+
 /// GET /api/agents/public?did=<来访者> → 本机对好友开放的智能体 (给对端代理面用)
 pub async fn agents_public(
     State(st): State<AppState>,
@@ -11822,6 +11873,7 @@ pub async fn delete_agent(
     let before_sessions = fs.sessions.len();
     fs.sessions.retain(|s| s.agent_id != id);
     fs.save(&data_dir());
+    notify_roster_change(); // SSE: 名册少了智能体
     Json(serde_json::json!({
         "ok": true,
         "deleted_agent": id,
@@ -11921,6 +11973,7 @@ pub async fn pin_agent(
         fs.agent_pin.insert(0, id.clone());
     }
     fs.save(&data_dir());
+    notify_roster_change(); // SSE: 置顶顺序变了
     Json(serde_json::json!({
         "ok": true,
         "id": id,
