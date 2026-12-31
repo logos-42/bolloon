@@ -241,6 +241,28 @@ pub async fn bind_model(
         .trim()
         .to_string();
     let model = req["model"].as_str().unwrap_or_default().trim().to_string();
+    // remove:true = 清除这条绑定 (回到跟随会话/全局默认)
+    if req["remove"].as_bool().unwrap_or(false) {
+        let _g = io_lock().lock();
+        let mut b = read_obj_locked("model-bindings.json");
+        let gone = b[scope]
+            .as_object_mut()
+            .and_then(|m| m.remove(id))
+            .is_some();
+        if gone {
+            write_obj_locked("model-bindings.json", &b);
+        }
+        drop(_g);
+        kernel_log(
+            &st,
+            "agent",
+            "route",
+            &format!("清除模型绑定 {scope}/{id}"),
+            serde_json::json!({ "scope": scope, "id": id, "removed": gone }),
+        )
+        .await;
+        return Json(serde_json::json!({ "ok": true, "scope": scope, "id": id, "removed": gone }));
+    }
     if provider.is_empty() || model.is_empty() {
         return Json(serde_json::json!({ "ok": false, "error": "缺 provider / model" }));
     }

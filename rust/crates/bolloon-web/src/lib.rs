@@ -29,6 +29,7 @@ pub mod diap_hub;
 pub mod discovery;
 pub mod feature_pack;
 pub mod kernel_bus;
+pub mod llm_fallback;
 pub mod local_model;
 /// 邮件能力 HTTP 面 (`/api/mail/*`); CLI 直连 crate, 不走这里
 pub mod mail_api;

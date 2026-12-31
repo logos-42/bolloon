@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<!-- per-agent 模型绑定夹具 (2027-01-01) — 复刻 index.html 的 renderAgentModelRow/onAgentProviderChange/
+     saveAgent 绑定分支逻辑, stub api, 验证回填/保存/清除三态。
+     Chrome: chrome --headless=new --no-sandbox --dump-dom fixture_agent_model.html | grep RESULT -->
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>fixture agent model bind</title></head>
+<body>
+<div id="results"></div>
+<script type="module">
+/* ---- stubs ---- */
+const modelBindingsCache={session:{},agent:{}};
+const state={agents:[{id:'ag1',name:'研究智能体'}]};
+const apiCalls=[];
+const esc=s=>String(s||'').replace(/&/g,'&amp;');
+const escapeHTML=esc;
+const toastMsgs=[];
+const toast=(m)=>toastMsgs.push(m);
+const $=(id)=>document.getElementById(id);
+const apiCache={
+  '/api/models':{providers:[{name:'deepseek',display:'DeepSeek',has_key:true},{name:'moonshot',display:'Moonshot',has_key:false}]},
+  '/api/models/options?provider=deepseek':{models:[{id:'deepseek-chat',name:'deepseek-chat'},{id:'deepseek-reasoner',name:'deepseek-reasoner'}]},
+  '/api/models/options?provider=moonshot':{models:[{id:'kimi-k2',name:'kimi-k2'}]},
+};
+async function api(path,opt){
+  apiCalls.push({path,body:opt&&JSON.parse(opt.body||'null')});
+  if(path==='/api/models/bind'){
+    const b=JSON.parse(opt.body);
+    if(b.remove)delete modelBindingsCache.agent[b.id];
+    else modelBindingsCache.agent[b.id]={provider:b.provider,model:b.model};
+    return {ok:true};
+  }
+  if(path==='/api/model-bindings'){return {ok:true,bindings:modelBindingsCache};}
+  return apiCache[path]||{};
+}
+async function loadModelBindings(){const r=await api('/api/model-bindings');Object.assign(modelBindingsCache,r.bindings||{});}
+
+/* ---- 弹窗 DOM (与 index.html 同构) ---- */
+document.body.insertAdjacentHTML('beforeend',`
+<label>模型绑定</label>
+<select id="agentModelProvider"></select>
+<input id="agentModelInput" list="agentModelOptions" />
+<datalist id="agentModelOptions"></datalist>
+<div id="agentModelHint"></div>`);
+
+/* ---- 真实逻辑复刻 ---- */
+let _agentProvCache=null;
+async function renderAgentModelRow(agentId){
+  const sel=$('agentModelProvider'),inp=$('agentModelInput'),hint=$('agentModelHint');
+  if(!sel)return;
+  if(!_agentProvCache){
+    const ms=await api('/api/models').catch(()=>({providers:[]}));
+    _agentProvCache=(ms.providers||[]).map(p=>({name:p.name,display:p.display||p.name,has_key:!!p.has_key}));
+  }
+  await loadModelBindings();
+  const bind=(agentId&&modelBindingsCache.agent&&modelBindingsCache.agent[agentId])||null;
+  sel.innerHTML='<option value="">（跟随全局）</option>'+_agentProvCache.map(p=>
+    `<option value="${escapeHTML(p.name)}">${escapeHTML(p.display)}${p.has_key?'':' · 无 key'}</option>`).join('');
+  sel.value=bind?bind.provider:'';
+  inp.value=bind?bind.model:'';
+  await onAgentProviderChange(sel.value);
+  hint.textContent=bind?`当前绑定：${bind.provider} / ${bind.model}（这个智能体单独用）`:'未单独绑定，跟随会话/全局默认';
+}
+async function onAgentProviderChange(pid){
+  const dl=$('agentModelOptions');
+  if(!dl)return;
+  dl.innerHTML='';
+  if(!pid)return;
+  const r=await api('/api/models/options?provider='+encodeURIComponent(pid)).catch(()=>null);
+  const models=(r&&(r.models||r.options))||[];
+  dl.innerHTML=models.map(m=>`<option value="${escapeHTML(typeof m==='string'?m:(m.name||m.id||''))}">`).join('');
+}
+async function saveAgentBind(agentId,prov,mod){
+  if(!prov.trim()){
+    await api('/api/models/bind',{method:'POST',body:JSON.stringify({scope:'agent',id:agentId,remove:true})});
+  }else if(mod.trim()){
+    await api('/api/models/bind',{method:'POST',body:JSON.stringify({scope:'agent',id:agentId,provider:prov.trim(),model:mod.trim()})});
+  }
+  await loadModelBindings();
+}
+
+/* ---- asserts ---- */
+let pass=0,fail=0;
+const assert=(c,n)=>{ if(c)pass++; else {fail++;console.error('FAIL:',n);} };
+
+// T1 首次打开: 无绑定 → 回填空 + 提示跟随全局
+await renderAgentModelRow('ag1');
+assert($('agentModelProvider').value==='','T1a 无绑定时 provider 空');
+assert($('agentModelHint').textContent.includes('未单独绑定'),'T1b 提示跟随全局');
+assert($('agentModelProvider').options.length===3,'T1c provider 下拉含 跟随全局+2 家');
+assert($('agentModelProvider').options[2].textContent.includes('无 key'),'T1d 无 key 标记');
+
+// T2 选 provider → datalist 填模型
+$('agentModelProvider').value='deepseek';
+await onAgentProviderChange('deepseek');
+assert($('agentModelOptions').innerHTML.includes('deepseek-chat'),'T2a deepseek datalist 有模型');
+assert($('agentModelOptions').innerHTML.includes('deepseek-reasoner'),'T2b 有第二个模型');
+
+// T3 保存绑定 → 写 scope=agent, 回读生效
+await saveAgentBind('ag1','deepseek','deepseek-chat');
+const b1=modelBindingsCache.agent.ag1;
+assert(b1&&b1.provider==='deepseek'&&b1.model==='deepseek-chat','T3a 绑定写入 scope=agent');
+await renderAgentModelRow('ag1');
+assert($('agentModelProvider').value==='deepseek','T3b 重新打开回填 provider');
+assert($('agentModelInput').value==='deepseek-chat','T3c 重新打开回填 model');
+assert($('agentModelHint').textContent.includes('当前绑定'),'T3d 提示当前绑定');
+
+// T4 清除绑定 → remove:true, 回到跟随全局
+await saveAgentBind('ag1','','');
+const rm=apiCalls.filter(c=>c.path==='/api/models/bind'&&c.body&&c.body.remove);
+assert(rm.length===1&&rm[0].body.id==='ag1','T4a 清除走 remove:true');
+assert(!modelBindingsCache.agent.ag1,'T4b 绑定已删');
+await renderAgentModelRow('ag1');
+assert($('agentModelProvider').value==='','T4c 回填为空');
+assert($('agentModelHint').textContent.includes('未单独绑定'),'T4d 提示回到跟随全局');
+
+// T5 moonshot (无 key) 也能选 (诚实标记, 不阻止)
+$('agentModelProvider').value='moonshot';
+await onAgentProviderChange('moonshot');
+assert($('agentModelOptions').innerHTML.includes('kimi-k2'),'T5 无 key 家的模型也列出');
+
+document.getElementById('results').textContent=`RESULT: ${pass}/${pass+fail} PASSED`;
+</script>
+</body>
+</html>

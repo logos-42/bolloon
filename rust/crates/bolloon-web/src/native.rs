@@ -2128,6 +2128,60 @@ pub async fn call_model_metered(
         res = llm.generate(&provider_id, p2).await;
         elapsed_ms = t2.elapsed().as_millis() as u64;
     }
+    // 2027-01-01: 通用 fallback 链 — 可重试类失败(费用/限流/认证/超时/服务端/网络)
+    // → 换下一家可用 provider 的默认模型重试(最多 2 家); 参数/配置错不换家。
+    if let Err(e) = &res {
+        if crate::llm_fallback::is_retryable(&e.to_string()) {
+            let mut fallback_tried = 0;
+            for cand in llm.provider_ids() {
+                if fallback_tried >= 2 {
+                    break;
+                }
+                if cand == provider_id || cand == original_provider {
+                    continue;
+                }
+                let Some(spec) = llm.provider(&cand) else {
+                    continue;
+                };
+                let cm = spec.default_model.trim().to_string();
+                if cm.is_empty() {
+                    continue;
+                }
+                fallback_tried += 1;
+                crate::kernel_bus::record_event(
+                    "agent",
+                    "route",
+                    &format!("旁路首选 {provider_id}/{model} 失败, 自动切换 {cand}/{cm} 重试"),
+                    serde_json::json!({ "task": task_kind, "from": provider_id, "to": cand }),
+                );
+                let mut p3 = GenerateParams::new(cm.clone(), full.clone());
+                p3.temperature = 0.7;
+                p3.max_tokens = 4096;
+                let t3 = std::time::Instant::now();
+                let attempt = llm.generate(&cand, p3).await;
+                if attempt.is_ok() {
+                    provider_id = cand;
+                    model = cm;
+                    fallback = true;
+                    elapsed_ms = t3.elapsed().as_millis() as u64;
+                    res = attempt;
+                    break;
+                }
+            }
+        }
+    }
+    // 全链失败: 事件面记录 (费用不足类标题醒目「API 费用不足」)。
+    // 注意: 只记事件, **不提前 return** — 下面的记账 (meter/路由账本/错误账本) 失败路径也要走完。
+    if let Err(e) = &res {
+        crate::llm_fallback::notify_llm_error(
+            &task_kind,
+            &session_key,
+            &agent_key,
+            &provider_id,
+            &model,
+            &e.to_string(),
+        );
+    }
     // 成本: 按标价口径算 (真实 token 来自 GenerateResult.usage; 失败/未知单价如实标 false)
     let (tin, tout) = res
         .as_ref()
@@ -2202,7 +2256,10 @@ pub async fn call_model_metered(
     }
 
     res.map(|g| g.content)
-        .map_err(|e| format!("模型调用失败（{provider_id}）: {e}"))
+        .map_err(|e| {
+            // 失败文案带类别标签 + 可操作指引 (费用不足 → 💸 充值/换一家)
+            crate::llm_fallback::decorate_user_error(&e.to_string())
+        })
 }
 
 /// 某个群这一轮允许几个智能体接话（警长设定 → 大群默认 → 群规模）。
@@ -3166,6 +3223,75 @@ impl WebStrategy {
             let t2 = std::time::Instant::now();
             out = self.raw_call(&pid, &p).await;
             latency_ms = t2.elapsed().as_millis() as u64;
+        }
+        // 2027-01-01: 通用 fallback 链 — 首选失败且属可重试类(费用不足/限流/认证/超时/服务端/网络)
+        // → 换下一家可用 provider 重试(最多再试 2 家); 参数/模型名/配置错不换家, 重试无意义。
+        if let Err(e) = &out {
+            if crate::llm_fallback::is_retryable(&e.to_string()) {
+                let tried: std::collections::HashSet<&str> =
+                    std::iter::once(pid.as_str()).collect();
+                let mut fallback_tried = 0;
+                for cand in &self.available {
+                    if fallback_tried >= 2 {
+                        break;
+                    }
+                    if tried.contains(cand.as_str()) {
+                        continue;
+                    }
+                    let Some(cm) = self
+                        .models
+                        .get(cand)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                    else {
+                        continue;
+                    };
+                    fallback_tried += 1;
+                    crate::kernel_bus::record_event(
+                        "agent",
+                        "route",
+                        &format!(
+                            "首选 {}/{} 失败, 自动切换 {cand}/{cm} 重试",
+                            pid, p.model
+                        ),
+                        serde_json::json!({ "task": self.task, "from": pid, "to": cand }),
+                    );
+                    let mut p3 = params.clone();
+                    p3.model = cm.clone();
+                    let t3 = std::time::Instant::now();
+                    let attempt = self.raw_call(cand, &p3).await;
+                    if attempt.is_ok() {
+                        pid = cand.clone();
+                        p.model = cm;
+                        fallback = true;
+                        latency_ms = t3.elapsed().as_millis() as u64;
+                        out = attempt;
+                        break;
+                    }
+                }
+            }
+        }
+        // 全链失败: 费用不足类记「API 费用不足」事件面 + 上抛文案带可操作指引
+        if let Err(e) = &out {
+            crate::llm_fallback::notify_llm_error(
+                &self.task,
+                &self.session_id,
+                "",
+                &pid,
+                &p.model,
+                &e.to_string(),
+            );
+            if matches!(
+                crate::llm_fallback::classify_llm_error(&e.to_string()),
+                crate::llm_fallback::LlmErrClass::Quota
+            ) {
+                out = Err(bolloon_llm::LlmError::Http {
+                    status: 402,
+                    body: format!(
+                        "API 费用不足（{e}）— 去 provider 后台充值, 或在「模型池」换一家已配好 key 的供应商"
+                    ),
+                });
+            }
         }
         let (tin, tout) = out
             .as_ref()

@@ -986,8 +986,17 @@ mod tests {
             })))
             .await
         });
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        let mid = tap.chunks.load(Ordering::Relaxed);
+        // 轮询等待第一个 chunk（旧写法固定 sleep 200ms 在负载下会竞争:
+        // 子进程还没被调度起来就断言 0 chunk 假红）。上限 3s;
+        // task 已结束且 0 chunk 才是真失败（进程没流式输出）。
+        let mut mid = 0usize;
+        for _ in 0..60 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            mid = tap.chunks.load(Ordering::Relaxed);
+            if mid > 0 || task.is_finished() {
+                break;
+            }
+        }
         assert!(mid > 0, "命令还在跑时就应该收到 chunk (got {mid})");
         let r = task.await.unwrap();
         assert!(r.ok, "{}", r.output);

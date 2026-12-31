@@ -1465,6 +1465,14 @@
   <label>头像（自动生成；也可上传图片）</label>
   <div class="avatars" id="agentAvatarPresets"></div>
   <input type="file" id="agentAvatarFile" accept="image/*" style="margin-top:8px" />
+  <!-- 2027-01-01: 每个智能体可绑自己的模型/供应商 (scope=agent, 全会话生效) -->
+  <label>模型绑定（这个智能体单独用；不选 = 跟随会话/全局）</label>
+  <div class="row" style="gap:6px">
+    <select id="agentModelProvider" style="flex:1" onchange="onAgentProviderChange(this.value)"></select>
+    <input id="agentModelInput" placeholder="模型名（可手填）" style="flex:1.2" list="agentModelOptions" />
+    <datalist id="agentModelOptions"></datalist>
+  </div>
+  <div class="hint" id="agentModelHint"></div>
   <div class="row"><button onclick="document.getElementById('agentDlg').close()">取消</button><button class="primary" id="agentSave">创建</button></div>
 </dialog>
 
@@ -3878,7 +3886,35 @@ function editAgent(id){
   $('agentGlobalDir').value=a.global_dir||'';
   $('agentAvatarFile').dataset.avatar=a.avatar||'';
   renderAvatarChoices('agentAvatarPresets',a.id,a.avatar);
+  renderAgentModelRow(id);   // 模型绑定回填 (2027-01-01)
   document.getElementById('agentDlg').showModal();
+}
+/* per-agent 模型绑定 (2027-01-01): 编辑弹窗里直接选 provider/model, scope=agent 全会话生效 */
+let _agentProvCache=null;
+async function renderAgentModelRow(agentId){
+  const sel=$('agentModelProvider'),inp=$('agentModelInput'),hint=$('agentModelHint');
+  if(!sel)return;
+  if(!_agentProvCache){
+    const ms=await api('/api/models').catch(()=>({providers:[]}));
+    _agentProvCache=(ms.providers||[]).map(p=>({name:p.name,display:p.display||p.name,has_key:!!p.has_key}));
+  }
+  await loadModelBindings();
+  const bind=(agentId&&modelBindingsCache.agent&&modelBindingsCache.agent[agentId])||null;
+  sel.innerHTML='<option value="">（跟随全局）</option>'+_agentProvCache.map(p=>
+    `<option value="${escapeHTML(p.name)}">${escapeHTML(p.display)}${p.has_key?'':' · 无 key'}</option>`).join('');
+  sel.value=bind?bind.provider:'';
+  inp.value=bind?bind.model:'';
+  onAgentProviderChange(sel.value);
+  hint.textContent=bind?`当前绑定：${bind.provider} / ${bind.model}（这个智能体单独用）`:'未单独绑定，跟随会话/全局默认';
+}
+async function onAgentProviderChange(pid){
+  const dl=$('agentModelOptions');
+  if(!dl)return;
+  dl.innerHTML='';
+  if(!pid)return;
+  const r=await api('/api/models/options?provider='+encodeURIComponent(pid)).catch(()=>null);
+  const models=(r&&(r.models||r.options))||[];
+  dl.innerHTML=models.map(m=>`<option value="${escapeHTML(typeof m==='string'?m:(m.name||m.id||''))}">`).join('');
 }
 // 2026-10-30 (用户): 点「创建智能体」= **直接创建** (头像按 id 自动生成, DID 由服务端配好),
 // 建完再打开编辑框让人改名/简介 —— 不再先弹空表单要人填一堆。
@@ -3901,6 +3937,17 @@ $('agentSave').onclick=async()=>{
       const a=await api('/api/agents/update',{method:'POST',body:JSON.stringify(Object.assign({id:editingAgentId},payload))});
       const i=state.agents.findIndex(x=>x.id===a.id);
       if(i>=0)state.agents[i]=a;
+      // 模型绑定: 选了 provider+model 就写 agent 级绑定, 清空就移除 (2027-01-01)
+      const prov=($('agentModelProvider')||{}).value||'';
+      const mod=($('agentModelInput')||{}).value||'';
+      if(!prov.trim()){
+        await api('/api/models/bind',{method:'POST',body:JSON.stringify({scope:'agent',id:editingAgentId,remove:true})}).catch(()=>{});
+      }else if(mod.trim()){
+        const rb=await api('/api/models/bind',{method:'POST',body:JSON.stringify({scope:'agent',id:editingAgentId,provider:prov.trim(),model:mod.trim()})}).catch(e=>({error:e.message}));
+        if(rb&&rb.ok!==true)toast('模型绑定失败: '+((rb&&rb.error)||'未知'));
+        else toast('已绑定模型 '+prov.trim()+' / '+mod.trim()+'（本智能体）');
+      }
+      await loadModelBindings();
     }else{
       const j=await api('/api/agents',{method:'POST',body:JSON.stringify(payload)});
       state.agents.push(j.agent);state.sessions.push(j.session);
