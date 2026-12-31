@@ -405,6 +405,30 @@
   .item .dots{margin-left:auto;padding:0 5px;border:none;background:transparent;color:var(--muted);font-size:16px;line-height:1;border-radius:6px}
   .item .dots:hover{background:var(--active);color:var(--text)}
   .pin{font-size:10px;color:var(--accent);margin-right:4px;vertical-align:1px}
+  /* ── 同机同伴感知 (2026-12-31): 在场点 + 同伴动态 ── */
+  .presence{position:absolute;right:-1px;bottom:-1px;width:9px;height:9px;border-radius:50%;
+    background:var(--muted);border:2px solid var(--panel);opacity:.5;transition:all .3s}
+  .presence.on{background:#3fb950;opacity:1;box-shadow:0 0 6px rgba(63,185,80,.55)}
+  .peers-sec{color:var(--muted)}
+  .peer-ev{display:flex;align-items:center;gap:7px;padding:5px 8px;border-radius:8px;cursor:default}
+  .peer-ev:hover{background:var(--panel2)}
+  .peer-kind{flex:none;font-size:10px;line-height:1;padding:3px 6px;border-radius:5px;
+    background:var(--panel2);color:var(--muted);border:1px solid var(--line)}
+  .peer-txt{min-width:0;flex:1}
+  .peer-txt b{display:block;font-size:12px;font-weight:500;color:var(--text);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .peer-txt small{display:block;font-size:11px;color:var(--muted);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .peer-ago{flex:none;font-size:10.5px;color:var(--muted)}
+  .peer-empty{padding:8px 10px;font-size:11.5px;color:var(--muted);border-radius:8px;
+    border:1px dashed var(--line);margin:0 4px}
+  /* ── 视觉打磨 (2026-12-31): 侧栏列表的手感 —— 头像描边/悬停位移/激活左标 ── */
+  .item{transition:background .15s,transform .15s}
+  .item:hover{transform:translateX(2px)}
+  .item.active{border-left:2px solid var(--accent);padding-left:6px}
+  .item .ava{position:relative;box-shadow:0 0 0 1.5px var(--line)}
+  .item .dots{opacity:0;transition:opacity .15s}
+  .item:hover .dots,.item.active .dots{opacity:1}
   .account{border-top:1px solid var(--line);padding:10px 12px;display:flex;align-items:center;gap:10px;cursor:pointer}
   .account:hover{background:var(--panel2)}
   .account .ava-wrap{position:relative;flex:none;display:none} /* 2026-10-28 (用户): 侧边栏展开后第二栏头像与第一栏 rail 重复, 隐藏第二栏头像(设置仍可经第一栏头像打开) */
@@ -425,7 +449,13 @@
   .grow{flex:1}
   #chat{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:30px clamp(40px,10vw,180px);display:flex;flex-direction:column;gap:14px}
   .empty{height:100%;display:grid;place-items:center;color:var(--muted)}
-  .empty h1{font-size:28px;font-weight:600;color:var(--text);margin:0}
+  .empty h1{font-size:28px;font-weight:600;color:var(--text);margin:0;letter-spacing:.5px}
+  .empty .empty-sub{margin-top:10px;font-size:13.5px;color:var(--muted);text-align:center}
+  .empty .empty-hint{margin-top:18px;display:flex;gap:8px;flex-wrap:wrap;justify-content:center;max-width:480px}
+  .empty .hint-chip{font-size:12.5px;color:var(--text);background:var(--panel2);
+    border:1px solid var(--line);border-radius:999px;padding:6px 14px;cursor:pointer;
+    transition:border-color .15s,color .15s}
+  .empty .hint-chip:hover{border-color:var(--accent);color:var(--accent)}
   .msg-row{display:flex;flex-direction:column;max-width:min(760px,78%);min-width:0}
   .msg-row.user{align-self:flex-end;align-items:flex-end}
   .msg-row.bot{align-self:flex-start;margin-left:36px;align-items:flex-start}
@@ -439,15 +469,66 @@
   .msg.bot:not(.streaming) .msg-think{opacity:.6}
   /* 2026-11-04: 流光/阶段可折叠 (点标题折起), 跑完自动清掉 */
   .msg-think.folded{display:none}
-  .msg-stages{margin:0 0 8px;font-size:11.5px;color:var(--muted,#8a8a8a);border-left:2px solid rgba(142,197,255,.28);padding-left:9px}
-  .msg-stages .ms-hd{cursor:pointer;user-select:none;opacity:.85}
-  .msg-stages .ms-hd:hover{opacity:1}
+  /* 2026-12-31 (用户: 展开模板和进度跟进不好看不好懂): 过程卡片重设计 ——
+     轮次分组 · 工具芯片 · 状态图标 · 耗时徽标 · 单行预览; 头部一眼读出「运行中/已完成」。 */
+  .msg-stages{margin:0 0 8px;border:1px solid var(--line);border-radius:10px;background:rgba(142,197,255,.04);overflow:hidden}
+  .msg-stages .ms-hd{display:flex;align-items:center;gap:7px;cursor:pointer;user-select:none;padding:7px 10px;font-size:11.5px;color:var(--muted,#8a8a8a)}
+  .msg-stages .ms-hd:hover{background:rgba(142,197,255,.07)}
+  .ms-caret{display:inline-block;transition:transform .15s ease;font-size:9px;opacity:.7}
+  .msg-stages:not(.folded) .ms-caret{transform:rotate(90deg)}
+  .ms-live{color:var(--accent,#c4d640);font-size:10.5px;font-weight:600;flex:none}
+  .ms-live::before{content:'';display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--accent,#c4d640);margin-right:4px;vertical-align:1px;animation:pulseDot 1.2s ease-in-out infinite}
+  @keyframes pulseDot{0%,100%{opacity:.3}50%{opacity:1}}
   .msg-stages.folded ol{display:none}
-  .msg-stages ol{margin:4px 0 0;padding-left:16px}
-  .msg-stages li{padding:1px 0}
-  .msg.bot.streaming::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;background:linear-gradient(110deg,transparent 30%,rgba(255,255,255,.12) 50%,transparent 70%);background-size:220% 100%;animation:shimmer 1.35s linear infinite}
-  @media (prefers-color-scheme:light){.msg.bot.streaming::after{background:linear-gradient(110deg,transparent 30%,rgba(37,99,235,.12) 50%,transparent 70%)}}
-  @keyframes shimmer{0%{background-position:180% 0}100%{background-position:-80% 0}}
+  .msg-stages ol{margin:0;padding:2px 10px 8px;list-style:none;border-top:1px dashed var(--line)}
+  .msg-stages li{display:flex;align-items:center;gap:7px;padding:3px 0;font-size:11.5px;color:var(--muted,#8a8a8a);min-width:0}
+  .stg-turn{color:var(--accent,#c4d640);font-weight:600;font-size:10.5px;margin-top:4px}
+  .stg-turn span{background:rgba(142,197,255,.12);border-radius:4px;padding:1px 7px}
+  .stg-turn em{font-style:normal;font-weight:400;opacity:.75}
+  .stg-ic{flex:none;width:14px;height:14px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:9px;font-style:normal;line-height:1;font-weight:700}
+  .stg-ic.ok{color:#4ade80;background:rgba(74,222,128,.14)}
+  .stg-ic.deny{color:#f87171;background:rgba(248,113,113,.14)}
+  .stg-ic.run{border:2px solid rgba(142,197,255,.28);border-top-color:var(--accent,#c4d640);width:11px;height:11px;animation:spinRun .9s linear infinite}
+  @keyframes spinRun{to{transform:rotate(360deg)}}
+  .msg-stages code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;background:rgba(142,197,255,.1);padding:1px 6px;border-radius:4px;color:var(--text,#eee);flex:none;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .stg-dur{font-weight:500;opacity:.7;flex:none;font-size:10.5px}
+  .stg-run{color:var(--accent,#c4d640);font-size:10.5px;flex:none}
+  .stg-prev{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.7;min-width:0;flex:1}
+  .stg-prev::before{content:'“';opacity:.6}
+  .stg-prev::after{content:'”';opacity:.6}
+  .stg-done{color:var(--accent,#c4d640)}
+  .stg-raw{opacity:.7}
+  /* 2026-12-31 (用户: 不同进度在后续不同位置跟进展开): 过程卡片内按轮次分组 ——
+     每轮一个小节、各自可折叠; 最新一轮自动展开, 已完成的轮次自动收起留摘要行。 */
+  .stg-g{margin:1px 0}
+  .stg-g-hd{display:flex;align-items:center;gap:7px;padding:3px 0;font-size:10.5px;color:var(--muted,#8a8a8a);cursor:pointer;user-select:none;border-radius:5px}
+  .stg-g-hd:hover{color:var(--text,#eee)}
+  .stg-g-hd .gcaret{display:inline-block;font-size:8px;opacity:.7;transition:transform .15s ease}
+  .stg-g:not(.folded) .stg-g-hd .gcaret{transform:rotate(90deg)}
+  .stg-g-hd .gturn{background:rgba(142,197,255,.12);color:var(--accent,#c4d640);border-radius:4px;padding:1px 6px;font-weight:600;flex:none}
+  .stg-g-hd .gsum{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.8}
+  .stg-g-hd .gdur{flex:none;font-weight:500}
+  .stg-g-body{padding-left:2px}
+  .stg-g.folded .stg-g-body{display:none}
+  /* 2026-12-31 (用户: 右侧需要聊天线的快捷切换): 会话快速切换下拉 */
+  .qs-wrap{position:relative}
+  .qs-btn{max-width:230px;display:inline-flex;align-items:center;gap:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .qs-btn #sessQuickLabel{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  .qs-caret{font-size:9px;opacity:.7;flex:none}
+  .qs-menu{position:absolute;right:0;top:calc(100% + 6px);min-width:240px;max-width:330px;max-height:340px;overflow:auto;background:var(--panel2,#26272e);border:1px solid var(--line,#33353d);border-radius:10px;padding:4px;z-index:70;box-shadow:0 10px 30px rgba(0,0,0,.4)}
+  .qs-item{display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:7px 10px;border-radius:7px;font-size:12.5px;color:var(--text,#e8e8e8);cursor:pointer;border:none;background:none}
+  .qs-item:hover{background:rgba(142,197,255,.09)}
+  .qs-item.on{background:rgba(142,197,255,.15)}
+  .qs-item .qt{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  .qs-item .qc{color:var(--muted,#8a8a8a);font-size:10.5px;flex:none}
+  .qs-item .qrun{color:var(--accent,#c4d640);font-size:10px;flex:none}
+  .qs-empty{padding:10px;color:var(--muted,#8a8a8a);font-size:12px}
+  /* 2026-12-31 (用户: 流光加载效果不好看): 整片扫过气泡的 shimmer 改成贴底的一道流动光带
+     + 轻微呼吸边框 —— 信号更明确(生成中), 不再糊住正文; 仍只动一个伪元素, 不卡流式渲染。 */
+  .msg.bot.streaming{border-color:rgba(142,197,255,.4)}
+  .msg.bot.streaming::after{content:"";position:absolute;left:12px;right:12px;bottom:0;height:2px;border-radius:2px;pointer-events:none;background:linear-gradient(90deg,transparent 0%,rgba(142,197,255,.85) 30%,rgba(196,214,64,.85) 50%,rgba(142,197,255,.85) 70%,transparent 100%);background-size:200% 100%;animation:flowline 1.5s linear infinite}
+  @media (prefers-color-scheme:light){.msg.bot.streaming::after{background:linear-gradient(90deg,transparent 0%,rgba(37,99,235,.65) 30%,rgba(124,150,16,.65) 50%,rgba(37,99,235,.65) 70%,transparent 100%)}}
+  @keyframes flowline{0%{background-position:200% 0}100%{background-position:-200% 0}}
   /* 消息旁的智能体头像 = 该智能体的确定性头像 (renderChat 设 --bot-ava), 没有就留空不画破图 */
   .msg.bot::before{content:"";position:absolute;left:-36px;top:2px;width:26px;height:26px;border-radius:8px;background:var(--bot-ava,none) center/cover;box-shadow:0 0 0 1px var(--line)}
   .msg.bot p{margin:0 0 8px}
@@ -1060,6 +1141,9 @@
       <!-- 2026-10-26: 桌面三栏第二栏 — 按第一栏模块显隐 (chat=智能体/会话, world=意图面板) -->
       <div class="sec" id="secAgents" data-fold="agents">智能体</div>
       <div id="agents"></div>
+      <!-- 同机同伴动态 (2026-12-31): 内部智能体互感知的 UI 面 — 谁最近干了什么 -->
+      <div class="sec peers-sec" id="secPeers" data-fold="peers">同伴动态<span class="sec-acts"><span id="peersCount" style="font-size:10.5px;color:var(--muted)"></span></span></div>
+      <div id="peerActivity"></div>
       <div class="sec" id="secSessions" data-fold="sessions">会话</div>
       <div id="sessions"></div>
       <div id="worldSideSlot">
@@ -1138,8 +1222,16 @@
 <button id="worldTabBtn" class="mini" style="display:none" hidden aria-hidden="true">🌍 世界 <span id="worldBadge" style="display:none"></span></button>
       <button id="contactsTabBtn" class="mini" style="display:none">通讯录</button>
       <button id="roomBtn" class="mini" style="display:none">内部商议</button>
+      <!-- 2026-12-31 (用户: 右侧需要聊天线的快捷切换): 会话快速切换下拉 ——
+           当前聊天线名 + 下拉列出当前智能体的全部会话 (置顶/运行中标记), 一键切换 -->
+      <div class="qs-wrap" id="sessQuickWrap">
+        <button id="sessQuick" class="mini qs-btn" title="快速切换聊天线（会话）">
+          <span id="sessQuickLabel">—</span><span class="qs-caret">▾</span>
+        </button>
+        <div id="sessQuickMenu" class="qs-menu" hidden></div>
+      </div>
       <!-- 2026-10-30 (leo: 订阅放在右上角) -->
-      <button id="subBtn" class="mini" title="帛龙订阅 / 额度（按连接的付费路由计费 · 先充值后使用）" aria-label="帛龙订阅" style="margin-left:auto;color:var(--accent);white-space:nowrap">帛龙订阅</button>
+      <button id="subBtn" class="mini" title="帛龙订阅 / 额度（按连接的付费路由计费 · 先充值后使用）" aria-label="帛龙订阅" style="color:var(--accent);white-space:nowrap">帛龙订阅</button>
     </header>
     <div id="chat"><div class="empty"><h1>我们要做什么？</h1></div></div>
     <div id="worldView">
@@ -1681,6 +1773,8 @@ async function boot(){
   state.phone=(p.status==='fulfilled'&&p.value)?p.value:{bound:false};
   try{await loadAvatarFamilies();}catch(_){}
   try{renderAll();}catch(e){console.warn('补齐渲染:',e);}
+  // 同机同伴感知 (2026-12-31): 首屏拉一次, 之后 15s 轮询 (不阻塞首屏)
+  try{loadAwareness();}catch(_){}
 }
 
 function renderAll(){ renderUpdate(); renderSidebar(); renderHeader(); renderChat(); renderModel(); renderRoomControls(); try{bindFolds();}catch(_){/* 折叠绑定失败不影响主渲染 */} }
@@ -2064,18 +2158,27 @@ const iconRetry=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stro
 const lastTsOfAgent=(id)=>Math.max(0,...(state.sessions||[]).filter(s=>s.agent_id===id).map(s=>s.created_at_ms||0));
 function renderSidebar(){
   const pinnedIds=state.agent_pin||[];
+  // 同机同伴感知 (2026-12-31): /api/agents/awareness — 在场点 + 最近活动副标题
+  const awMap={};
+  (awareness.agents||[]).forEach(x=>{awMap[x.id]=x;});
   const agentsSorted=state.agents.slice().sort((a,b)=>{
     const pa=pinnedIds.indexOf(a.id), pb=pinnedIds.indexOf(b.id);
     const wa=pa<0?Number.MAX_SAFE_INTEGER:pa, wb=pb<0?Number.MAX_SAFE_INTEGER:pb;
     if(wa!==wb)return wa-wb;                       // 置顶在前 (按置顶顺序)
     return lastTsOfAgent(b.id)-lastTsOfAgent(a.id); // 组内: 最新的往前顶
   });
-  $('agents').innerHTML=agentsSorted.map(a=>`
+  $('agents').innerHTML=agentsSorted.map(a=>{
+    const info=awMap[a.id];
+    const dot=info?`<span class="presence${info.online?' on':''}" title="${info.online?'刚有活动':'空闲'}"></span>`:'';
+    const sub=(info&&info.last)
+      ?`${info.last.ago} · ${escapeHTML(String(info.last.summary||'').slice(0,30))}`
+      :`${a.did.slice(0,20)}…`;
+    return `
     <div class="item ${a.id===state.active_agent_id?'active':''}" onclick="pickAgent('${a.id}')">
-      <div class="ava" title="编辑名字和头像" onclick="event.stopPropagation();editAgent('${a.id}')">${avaHTML(a.avatar,a.id)}</div>
-      <div class="txt"><b>${escapeHTML(a.name)}</b><small>${a.did.slice(0,20)}…</small></div>
+      <div class="ava" title="编辑名字和头像" onclick="event.stopPropagation();editAgent('${a.id}')">${avaHTML(a.avatar,a.id)}${dot}</div>
+      <div class="txt"><b>${escapeHTML(a.name)}</b><small>${sub}</small></div>
       <button class="dots" title="智能体设置" onclick="openAgentMenu(event,'${a.id}')">⋯</button>
-    </div>`).join('');
+    </div>`;}).join('');
   const sess=state.sessions.filter(s=>s.agent_id===state.active_agent_id)
     .slice().sort((a,b)=>{
       const pin=(b.pinned?1:0)-(a.pinned?1:0);
@@ -2088,10 +2191,76 @@ function renderSidebar(){
       <div class="txt"><b>${s.pinned?'<span class="pin">置顶</span>':''}${escapeHTML(s.title||'新对话')}</b><small>${(s.messages||[]).length} 条${busySessions.has(s.id)?' · <span style="color:var(--glow)">运行中</span>':''}</small></div>
       <button class="dots" title="会话设置" onclick="openSessionMenu(event,'${s.id}')">⋯</button>
     </div>`).join('');
+  renderPeerActivity();
   $('accountName').textContent=state.profile.name;
   $('accountDid').textContent=state.profile.did;
   $('accountAva').innerHTML=avaHTML(state.profile.avatar,state.profile.did||'me');
   if(state.phone&&state.phone.bound){$('accountDid').textContent=state.phone.phone+' · did:…'+String(state.profile.did).slice(-8);}
+  renderSessQuick();
+}
+/* 2026-12-31 (用户: 右侧需要聊天线的快捷切换): 会话快速切换 ——
+   按钮常驻聊天头部右侧 (当前聊天线名), 下拉列出当前智能体的全部会话;
+   置顶/运行中有标记, 点一项直接切过去。菜单只在打开时重建, 平时只刷按钮文案。 */
+function renderSessQuick(){
+  const btn=$('sessQuick');if(!btn||!state||!state.sessions)return;
+  const s=state.sessions.find(x=>x.id===state.active_session_id);
+  const label=$('sessQuickLabel');
+  const txt=s?(s.title||'新对话'):'—';
+  if(label&&label.textContent!==txt)label.textContent=txt;
+  const menu=$('sessQuickMenu');
+  if(!menu||menu.hidden)return;
+  const aid=state.active_agent_id;
+  const list=state.sessions.filter(x=>!aid||!x.agent_id||x.agent_id===aid)
+    .slice().sort((a,b)=>{
+      const pin=(b.pinned?1:0)-(a.pinned?1:0);
+      if(pin)return pin;
+      return (b.created_at_ms||0)-(a.created_at_ms||0);
+    }).slice(0,40);
+  menu.innerHTML=list.length?list.map(x=>{
+    const on=x.id===state.active_session_id;
+    const run=(typeof busySessions!=='undefined')&&busySessions&&busySessions.has(x.id);
+    return `<button class="qs-item${on?' on':''}" data-sid="${x.id}">`+
+      `<span class="qt">${x.pinned?'📌 ':''}${escapeHTML(x.title||'新对话')}</span>`+
+      `${run?'<span class="qrun">● 运行中</span>':''}`+
+      `<span class="qc">${(x.messages||[]).length} 条</span></button>`;
+  }).join(''):'<div class="qs-empty">当前智能体还没有会话</div>';
+}
+function toggleSessQuick(force){
+  const menu=$('sessQuickMenu');if(!menu)return;
+  const show=(force===undefined)?menu.hidden:!!force;
+  menu.hidden=!show;
+  if(show)renderSessQuick();
+}
+
+// 同机同伴动态 (2026-12-31): 最近谁干了什么 — 与侧栏在场点同源 (/api/agents/awareness)
+function renderPeerActivity(){
+  const box=$('peerActivity');
+  if(!box)return;
+  const feed=(awareness.activity||[]).slice().reverse(); // 最新在上
+  const count=$('peersCount');
+  if(count)count.textContent=feed.length?`${feed.length} 条`:'';
+  if(!feed.length){
+    box.innerHTML='<div class="peer-empty">还没有活动记录 · 各智能体完成回合后会出现在这里</div>';
+    return;
+  }
+  box.innerHTML=feed.slice(0,12).map(e=>{
+    const ag=(state.agents||[]).find(x=>x.id===e.agent_id);
+    const nm=escapeHTML(e.agent_name||ag&&ag.name||e.agent_id);
+    const kindTag=({session_reply:'会话',group_turn:'商议',group_terminate:'散会',tool:'工具',reach_out:'跨机'})[e.kind]||'活动';
+    return `<div class="peer-ev">
+      <span class="peer-kind">${kindTag}</span>
+      <div class="peer-txt"><b>${nm}</b><small>${escapeHTML(String(e.summary||'').slice(0,44))}</small></div>
+      <span class="peer-ago">${escapeHTML(e.ago||'')}</span>
+    </div>`;
+  }).join('');
+}
+
+// 同机同伴感知轮询 (15s): 只拉一个轻量只读接口, 失败静默
+let awareness={agents:[],activity:[]};
+async function loadAwareness(){
+  try{ const j=await api('/api/agents/awareness'); if(j&&j.agents)awareness=j; }
+  catch(_){ /* 拉不到就维持旧值, 不打扰 */ }
+  try{ renderSidebar(); }catch(_){/* 渲染失败不影响主流程 */}
 }
 
 // 折叠状态 (智能体/会话/群组) —— 点标题切换, 记在本机
@@ -2127,6 +2296,14 @@ function renderHeader(){
   hdr.onclick=()=>editAgent(a.id);
 }
 
+// 空态提示 chip → 填进输入框 (不自动发送, 用户可改)
+function hintToInput(el){
+  const inp=$('input');
+  if(!inp)return;
+  inp.value=el.textContent;
+  inp.focus();
+  inp.dispatchEvent(new Event('input',{bubbles:true}));
+}
 function nearBottom(el){return el.scrollHeight-el.scrollTop-el.clientHeight<140;}
 /* 2026-10-31 (用户: 选中智能体会跳转): 每个会话记住自己的滚动位置。
    以前 renderChat 每次都按"贴底"重画 ⇒ 切会话/切智能体回来时直接跳到底部。 */
@@ -2145,7 +2322,13 @@ function renderChat(){
   const ag=state.agents.find(x=>x.id===state.active_agent_id)||{};
   chat.style.setProperty('--bot-ava',`url("${avatarURL(ag.id||'agent',ag.avatar)}")`);
   if(!s||msgs.length===0){
-    chat.innerHTML='<div class="empty"><h1>我们要做什么？</h1></div>';
+    // 空态 (2026-12-31 视觉打磨): 副标题 + 可点击的起手提示, 点击直接填进输入框
+    const hints=['帮我整理今天的进展','查一下我的钱包和 DID','发起一次内部商议','把最近的记录做成卡片'];
+    chat.innerHTML=`<div class="empty"><div>
+      <h1>我们要做什么？</h1>
+      <div class="empty-sub">你的智能体已就绪 · 文件 / 命令 / 跨机同伴都能直接调</div>
+      <div class="empty-hint">${hints.map(h=>`<span class="hint-chip" onclick="hintToInput(this)">${h}</span>`).join('')}</div>
+    </div></div>`;
     chatScrollMemo.set(state.active_session_id,0);
     lastRenderedSession=state.active_session_id;
     return;
@@ -2160,9 +2343,9 @@ function renderChat(){
     const thinkBox=(m.role!=='user'&&m.think)?`<div class="msg-think" onclick="this.classList.toggle('folded')" title="点击折叠/展开">${escapeHTML(m.think)}</div>`:'';
     // 执行步骤 (2026-11-08): 显示**调用的工具名 + 允许执行的结果**, 默认展开不折叠。
     // 只渲染最新 STAGES_SHOWN 条, 完整列表仍在后端 ChatRuns 里。
+    // 2026-12-31: 换结构化过程卡片 (parseStageLine + stageCardHTML, 与流式 paintStages 同源)
     const stList=(m.role!=='user'&&Array.isArray(m.stages))?m.stages.slice(-STAGES_SHOWN):[];
-    const stages=stList.length
-      ?`<div class="msg-stages${m.stagesFolded?' folded':''}"><span class="ms-hd" onclick="toggleStages(this)">执行步骤 ${m.stages.length} · 工具/结果与回上下文 · 点击折叠</span><ol>${stList.map(s=>`<li>${escapeHTML(String(s))}</li>`).join('')}</ol></div>`:'';
+    const stages=stList.length?stageCardHTML(stList,!!m.stagesFolded,!!m.streaming):'';
     return `<div class="msg-row ${role}" data-index="${i}">
       <div class="msg ${role}${streaming}">${thinkBox}${stages}${body}
         ${(m.images||[]).map(im=>`<img src="${im}" alt="">`).join('')}
@@ -2247,6 +2430,77 @@ function toggleStages(hd){
   const s=state&&state.sessions.find(x=>x.id===state.active_session_id);
   if(s&&i>=0&&s.messages&&s.messages[i])s.messages[i].stagesFolded=on;
 }
+/* 2026-12-31 (用户: 展开模板和进度跟进不好看不好懂): 阶段行解析成结构化条目。
+   后端格式 (native.rs StageObserver): 「第 N 轮 · 想下一步」·「{tool} · 开始」·
+   「{tool} · 完成」·「{tool} · 完成（1.2s） → 预览」·「{tool} · 被拒」·「调用模型（工具循环）」·「完成 N 步」。
+   解析失败的一律走 raw 兜底, 永不丢行。 */
+function parseStageLine(s){
+  const t=String(s);
+  let m=t.match(/^第 (\d+) 轮 · (.+)$/);
+  if(m)return {kind:'turn',turn:+m[1],text:m[2]};
+  m=t.match(/^(.+?) · 被拒$/);
+  if(m)return {kind:'tool',tool:m[1],state:'deny'};
+  m=t.match(/^(.+?) · 完成（([\d.]+)s）(?: → (.*))?$/);
+  if(m)return {kind:'tool',tool:m[1],state:'ok',dur:m[2]+'s',preview:m[3]||''};
+  m=t.match(/^(.+?) · 完成(?: → (.*))?$/);
+  if(m)return {kind:'tool',tool:m[1],state:'ok',dur:'',preview:m[2]||''};
+  m=t.match(/^(.+?) · 开始$/);
+  if(m)return {kind:'tool',tool:m[1],state:'run'};
+  if(t==='调用模型（工具循环）')return {kind:'loop'};
+  m=t.match(/^完成 (\d+) 步$/);
+  if(m)return {kind:'done',steps:+m[1]};
+  return {kind:'raw',text:t};
+}
+function stageItemHTML(p,streaming,isLast){
+  if(p.kind==='turn')return `<li class="stg-turn"><span>第 ${p.turn} 轮</span>${p.text&&p.text!=='想下一步'?`<em>${escapeHTML(p.text)}</em>`:''}</li>`;
+  if(p.kind==='tool'){
+    // 2026-12-31: 转圈+「运行中」只给**正在进行**的最后一条; 历史上还没等到结果的 begin 项淡化显示, 不冒充运行中
+    const live=!!streaming&&!!isLast&&p.state==='run';
+    const stale=p.state==='run'&&!live;
+    const ic=p.state==='deny'?'<i class="stg-ic deny">✕</i>':live?'<i class="stg-ic run"></i>':'<i class="stg-ic ok">✓</i>';
+    return `<li${stale?' style="opacity:.55"':''}>${ic}<code title="${escapeHTML(p.tool)}">${escapeHTML(p.tool)}</code>${p.dur?`<b class="stg-dur">${p.dur}</b>`:''}${live?'<em class="stg-run">运行中</em>':''}${p.preview?`<span class="stg-prev" title="${escapeHTML(p.preview)}">${escapeHTML(p.preview)}</span>`:''}</li>`;
+  }
+  if(p.kind==='done')return `<li class="stg-done">🏁 完成 ${p.steps} 步</li>`;
+  if(p.kind==='loop')return `<li class="stg-raw">⋯ 工具循环</li>`;
+  return `<li class="stg-raw">${escapeHTML(p.text||'')}</li>`;
+}
+/* 2026-12-31 (用户: 不同进度在后续不同位置跟进展开): 按「第 N 轮」把阶段行分组成小节 ——
+   每个小节独立折叠, 最新一轮默认展开, 已完成的轮次收起成一行摘要 (轮次号 · 工具数 · 累计耗时)。
+   「运行中」只在流式时成立, 完成后历史轮次一律按已完成渲染。 */
+function stageGroupsHTML(list,streaming){
+  const groups=[];
+  for(const raw of (Array.isArray(list)?list:[])){
+    const p=parseStageLine(raw);
+    if(p.kind==='turn'){
+      groups.push({turn:p.turn,text:p.text,items:[]});
+      continue;
+    }
+    if(!groups.length)groups.push({turn:0,text:'',items:[]}); // 截断/开头没有轮次标记
+    groups[groups.length-1].items.push({p,raw:String(raw)});
+  }
+  return groups.map((g,gi)=>{
+    const last=gi===groups.length-1;
+    const running=!!streaming&&last&&g.items.some(x=>x.p.kind==='tool'&&x.p.state==='run');
+    const durs=g.items.filter(x=>x.p.kind==='tool'&&x.p.dur).map(x=>parseFloat(x.p.dur));
+    const dur=durs.length?durs.reduce((a,b)=>a+b,0).toFixed(1)+'s':'';
+    const denials=g.items.filter(x=>x.p.kind==='tool'&&x.p.state==='deny').length;
+    const firstTool=g.items.find(x=>x.p.kind==='tool');
+    const summary=firstTool?`${firstTool.p.tool}${g.items.length>1?` 等 ${g.items.length} 条`:''}`:(g.text||'');
+    const hdTxt=`<span class="gcaret">▶</span><span class="gturn">${g.turn?`第 ${g.turn} 轮`:'跟进'}</span>`+
+      `<span class="gsum">${running?'运行中 · ':''}${escapeHTML(summary)}${denials?` · ${denials} 项被拒`:''}</span>`+
+      `${dur&&!running?`<span class="gdur">${dur}</span>`:''}`;
+    const body=g.items.map((x,ii)=>stageItemHTML(x.p,streaming,last&&ii===g.items.length-1)).join('');
+    return `<div class="stg-g${last||running?'':' folded'}">`+
+      `<div class="stg-g-hd" onclick="toggleStgGroup(this)" title="点击折叠/展开这一轮">${hdTxt}</div>`+
+      `<div class="stg-g-body">${body}</div></div>`;
+  }).join('');
+}
+function toggleStgGroup(hd){hd.parentNode.classList.toggle('folded');}
+function stageCardHTML(list,folded,streaming){
+  const n=Array.isArray(list)?list.length:0;
+  const hd=`<span class="ms-caret">▶</span> 过程 <b>${n}</b> 步${streaming?'<em class="ms-live">运行中</em>':''}`;
+  return `<div class="msg-stages${folded?' folded':''}"><span class="ms-hd" onclick="toggleStages(this)" title="点击折叠/展开过程明细">${hd}</span><ol>${stageGroupsHTML(list,streaming)}</ol></div>`;
+}
 function paintStages(index,stages){
   const row=$('chat').querySelector(`.msg-row[data-index="${index}"]`);
   if(!row)return;
@@ -2267,13 +2521,15 @@ function paintStages(index,stages){
     msg.insertBefore(box,msg.querySelector(':scope > .stream-body')||null);
   }
   const hd=box.querySelector('.ms-hd');
-  const title=`执行步骤 ${all.length} · 工具/结果与回上下文 · 点击折叠`;
-  if(hd&&hd.textContent!==title)hd.textContent=title;
+  // 2026-12-31: 头部与条目都用结构化渲染; 流式时给「运行中」徽标
+  const streaming=msg.classList.contains('streaming');
+  const newHd=`<span class="ms-caret">▶</span> 过程 <b>${all.length}</b> 步${streaming?'<em class="ms-live">运行中</em>':''}`;
+  if(hd&&hd.innerHTML!==newHd)hd.innerHTML=newHd;
   const ol=box.querySelector('ol');
-  const sig=list.join('\u0001');
+  const sig=list.join('\u0001')+(streaming?'~':'');
   if(ol&&ol.dataset.sig!==sig){
     ol.dataset.sig=sig;
-    ol.innerHTML=list.map(s=>`<li>${escapeHTML(String(s))}</li>`).join('');
+    ol.innerHTML=stageGroupsHTML(list,streaming);
   }
   // 2026-11-04 (leo: 最新更新不出现): 阶段贴在气泡顶部, 内容一多用户就看不见最新那条 —— 贴底跟随
   const chat=$('chat');
@@ -2664,6 +2920,8 @@ async function buyContributionService(){
 }
 setTimeout(refreshContributionBalance,2200);
 setInterval(refreshContributionBalance,60000);
+// 同机同伴感知轮询 (2026-12-31): 15s 拉一次名册/活动, 在场点与同伴动态实时化
+setInterval(loadAwareness,15000);
 // 下次打开沿用上一次的会话/智能体模型绑定 (网页与终端读同一份 model-bindings.json)
 setTimeout(async()=>{await loadModelBindings();applySessionBindingLabel();},1800);
 setInterval(loadModelBindings,60000);
@@ -3156,6 +3414,16 @@ if($('payBtn'))$('payBtn').onclick=(e)=>{e.stopPropagation();openPayDialog();};
 if($('modelPoolBtn'))$('modelPoolBtn').onclick=()=>openModelPool();
 if($('sideCredit'))$('sideCredit').onclick=(e)=>{e.stopPropagation();openPayDialog();};
 if($('subBtn'))$('subBtn').onclick=(e)=>{e.stopPropagation();openPayDialog();};
+// 2026-12-31 (用户: 右侧需要聊天线的快捷切换): 按钮开合下拉; 点外面收起; 点项切会话
+if($('sessQuick'))$('sessQuick').onclick=(e)=>{e.stopPropagation();toggleSessQuick();};
+if($('sessQuickMenu'))$('sessQuickMenu').onclick=(e)=>{
+  const b=e.target.closest('.qs-item');if(!b)return;
+  pickSession(b.dataset.sid);toggleSessQuick(false);
+};
+document.addEventListener('click',e=>{
+  const menu=$('sessQuickMenu');
+  if(menu&&!menu.hidden&&!e.target.closest('#sessQuickWrap'))menu.hidden=true;
+});
 // 2026-10-30: 「直连节点 · 添加」以前只有按钮没有处理函数 ⇒ 对端永远登记不进 directory_peers,
 // 结果意图广播一直 peers:0 (什么都发不出去)。这里接上 POST /api/directory/peers。
 if($('nodeAddBtn'))$('nodeAddBtn').onclick=async()=>{
