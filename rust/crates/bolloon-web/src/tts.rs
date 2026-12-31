@@ -36,7 +36,16 @@ pub async fn tts(Json(body): Json<serde_json::Value>) -> Json<serde_json::Value>
         }));
     }
 
-    let cfg = TtsConfig::load();
+    let mut cfg = TtsConfig::load();
+    // 请求级覆盖（web 前端可按需换音色/语速，不改全局配置）
+    if let Some(v) = body["voice"].as_str() {
+        if !v.trim().is_empty() {
+            cfg.voice = Some(v.trim().to_string());
+        }
+    }
+    if let Some(r) = body["rate"].as_u64() {
+        cfg.rate = Some(r.min(400) as u32);
+    }
     let tts = match resolve_tts(&cfg) {
         Ok(t) => t,
         Err(e) => {
@@ -84,8 +93,11 @@ pub async fn providers() -> Json<serde_json::Value> {
         "configured": configured,
         "resolved": resolved,
         "choices": ["say", "edge", "command", "echo"],
+        "voice": cfg.voice,
+        "rate": cfg.rate,
+        "cache_enabled": cfg.cache != Some(false),
         "config_file": "~/.bolloon/tts.json",
-        "env": ["BOLLOON_TTS_PROVIDER", "BOLLOON_TTS_BIN", "BOLLOON_TTS_VOICE", "BOLLOON_TTS_COMMAND"]
+        "env": ["BOLLOON_TTS_PROVIDER", "BOLLOON_TTS_BIN", "BOLLOON_TTS_VOICE", "BOLLOON_TTS_COMMAND", "BOLLOON_TTS_RATE", "BOLLOON_TTS_CACHE"]
     }))
 }
 

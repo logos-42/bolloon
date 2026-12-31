@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<!-- TTS 朗读按钮夹具 (2027-01-01) — 复刻 index.html 的 speakMessage/stopTtsPlayback 真实逻辑,
+     stub fetch/Audio/toast, 验证状态机与双层缓存的内存层。
+     Chrome: chrome --headless=new --no-sandbox --dump-dom fixture_tts_play.html | grep RESULT -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>fixture tts play</title>
+<style>
+  .msg-actions{display:flex;gap:4px}
+  .msg-actions button{display:grid;place-items:center;width:32px;height:32px;border-radius:9px;background:transparent;border:1px solid transparent;color:#888}
+  .msg-actions button.speaking{color:#3ddc84;border-color:rgba(61,220,132,.45);background:rgba(61,220,132,.10)}
+  .msg-actions button.tts-busy svg{animation:msgttsSpin 1s linear infinite}
+  @keyframes msgttsSpin{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<div id="chat">
+  <!-- 模板片段与 renderChat 同源: assistant 消息有朗读按钮, user 没有 -->
+  <div class="msg-row bot" data-index="0">
+    <div class="msg bot">你好，这是智能体回复。</div>
+    <div class="msg-actions" id="actions0"></div>
+  </div>
+  <div class="msg-row user" data-index="1">
+    <div class="msg user">用户输入</div>
+    <div class="msg-actions" id="actions1"></div>
+  </div>
+</div>
+<pre id="results"></pre>
+<script type="module">
+const iconSpeak=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>`;
+const iconSpeakStop=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`;
+const iconCopy=`<svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11"/></svg>`;
+
+// actions 区按 renderChat 模板组装
+const mkActions=(role)=>`<button class="tts-btn" title="朗读" onclick="speakMessage(0,this)">${iconSpeak}</button><button title="复制">${iconCopy}</button>`;
+document.getElementById('actions0').innerHTML=mkActions('assistant');           // bot 有
+document.getElementById('actions1').innerHTML=`<button title="复制">${iconCopy}</button>`; // user 无
+
+/* ---- stubs ---- */
+const state={sessions:[{id:'s1',messages:[{role:'assistant',text:'你好，这是智能体回复。'},{role:'user',text:'用户输入'}]}],active_session_id:'s1'};
+let fetchCalls=[];
+let fetchShouldFail=false;
+const TINY_WAV_B64='UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA='; // 最小合法 WAV 头
+window.fetch=async(u,opt)=>{
+  fetchCalls.push({u,body:opt&&JSON.parse(opt.body)});
+  if(fetchShouldFail)return new Response(JSON.stringify({ok:false,error:'provider 挂了'}),{status:200});
+  return new Response(JSON.stringify({ok:true,provider:'macos-say',ms:12,wav_base64:TINY_WAV_B64,sample_rate:16000}),{status:200});
+};
+const toasts=[];
+window.toast=(m)=>toasts.push(m);
+class FakeAudio{
+  constructor(url){this.url=url;this._playing=false;FakeAudio.instances.push(this);}
+  async play(){this._playing=true;FakeAudio.last=this;}
+  pause(){this._playing=false;}
+}
+FakeAudio.instances=[];FakeAudio.last=null;
+window.Audio=FakeAudio;
+
+/* ---- 真实逻辑复刻 (与 index.html 同源) ---- */
+const _ttsUrlCache=new Map();
+let _ttsAudio=null,_ttsPlayingBtn=null,_ttsBusyBtn=null;
+const TTS_URL_CACHE_MAX=30;
+function stopTtsPlayback(){
+  if(_ttsAudio){_ttsAudio.onended=null;_ttsAudio.onerror=null;_ttsAudio.pause();_ttsAudio=null;}
+  if(_ttsPlayingBtn){_ttsPlayingBtn.classList.remove('speaking');_ttsPlayingBtn.innerHTML=iconSpeak;_ttsPlayingBtn=null;}
+}
+async function speakMessage(i,btn){
+  if(_ttsPlayingBtn===btn&&_ttsAudio){stopTtsPlayback();return;}
+  stopTtsPlayback();
+  const s=state.sessions.find(x=>x.id===state.active_session_id);
+  const m=s&&s.messages&&s.messages[i];
+  const text=String((m&&m.text)||'').trim();
+  if(!text){toast('这条消息没有可朗读的文本');return;}
+  if(text.length>4000){toast('文本超过 4000 字符，后端不支持单次合成这么长');return;}
+  _ttsBusyBtn=btn;btn.classList.add('tts-busy');
+  try{
+    let url=_ttsUrlCache.get(text);
+    if(!url){
+      const r=await fetch('/api/tts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});
+      const j=await r.json();
+      if(!j.ok)throw new Error(j.error||'TTS 合成失败');
+      const b64=j.wav_base64||'';
+      const bin=atob(b64);const bytes=new Uint8Array(bin.length);
+      for(let k=0;k<bin.length;k++)bytes[k]=bin.charCodeAt(k);
+      url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'}));
+      if(_ttsUrlCache.size>=TTS_URL_CACHE_MAX){
+        const first=_ttsUrlCache.keys().next().value;
+        URL.revokeObjectURL(_ttsUrlCache.get(first));
+        _ttsUrlCache.delete(first);
+      }
+      _ttsUrlCache.set(text,url);
+    }
+    btn.classList.remove('tts-busy');_ttsBusyBtn=null;
+    btn.innerHTML=iconSpeakStop;btn.classList.add('speaking');
+    _ttsPlayingBtn=btn;
+    _ttsAudio=new Audio(url);
+    _ttsAudio.onended=stopTtsPlayback;
+    _ttsAudio.onerror=stopTtsPlayback;
+    await _ttsAudio.play();
+  }catch(e){
+    btn.classList.remove('tts-busy');btn.innerHTML=iconSpeak;_ttsBusyBtn=null;
+    if(_ttsPlayingBtn===btn){_ttsPlayingBtn=null;btn.classList.remove('speaking');}
+    toast('朗读失败: '+(e&&e.message||e));
+  }
+}
+window.speakMessage=speakMessage;
+
+/* ---- asserts ---- */
+let pass=0,fail=0;
+function assert(cond,name){
+  if(cond){pass++;}else{fail++;console.error('FAIL:',name);}
+}
+const btn=document.querySelector('#actions0 .tts-btn');
+assert(!!btn,'A1 assistant 消息有朗读按钮');
+assert(!document.querySelector('#actions1 .tts-btn'),'A2 user 消息没有朗读按钮');
+assert(btn.innerHTML.includes('M11 5'),'A3 初始是喇叭图标');
+
+await speakMessage(0,btn); // 合成 + 播放
+assert(fetchCalls.length===1&&fetchCalls[0].u==='/api/tts','A4 点击调 POST /api/tts');
+assert(fetchCalls[0].body.text==='你好，这是智能体回复。','A5 请求带消息全文');
+assert(btn.classList.contains('speaking'),'A6 播放中按钮变绿 speaking');
+assert(btn.innerHTML.includes('rect'),'A7 播放中切换为停止图标');
+assert(FakeAudio.last&&FakeAudio.last._playing,'A8 Audio 真的 play 了');
+assert(_ttsUrlCache.size===1,'A9 音频 URL 进内存缓存');
+
+await speakMessage(0,btn); // 再点 = 停止
+assert(!btn.classList.contains('speaking'),'A10 再点停止: speaking 移除');
+assert(btn.innerHTML.includes('M11 5'),'A11 停止后恢复喇叭图标');
+assert(!FakeAudio.last._playing,'A12 Audio 已 pause');
+
+await speakMessage(0,btn); // 第三次点击: 命中内存缓存, 不再 fetch
+assert(fetchCalls.length===1,'A13 同文本第二次合成命中内存缓存 (fetch 只 1 次)');
+assert(btn.classList.contains('speaking'),'A14 缓存命中直接播放');
+stopTtsPlayback();
+
+// 播放自然结束
+await speakMessage(0,btn);
+FakeAudio.last.onended();
+assert(!btn.classList.contains('speaking'),'A15 onended 复位状态');
+stopTtsPlayback();
+
+// 空文本
+state.sessions[0].messages[0].text='';
+const before=fetchCalls.length;
+await speakMessage(0,btn);
+assert(fetchCalls.length===before,'A16 空文本不请求');
+assert(toasts.some(t=>t.includes('没有可朗读')),'A17 空文本 toast 提示');
+
+// 后端报错
+state.sessions[0].messages[0].text='错误文本';
+fetchShouldFail=true;
+await speakMessage(0,btn);
+assert(toasts.some(t=>t.includes('朗读失败')&&t.includes('provider 挂了')),'A18 后端报错透传到 toast');
+assert(btn.innerHTML.includes('M11 5')&&!btn.classList.contains('tts-busy'),'A19 报错后按钮恢复原状');
+fetchShouldFail=false;
+
+// LRU 上限 30
+state.sessions[0].messages[0].text='你好，这是智能体回复。';
+const origCreate=URL.createObjectURL;
+let revoked=[];
+URL.createObjectURL=()=>'blob:fake-'+Math.random();
+URL.revokeObjectURL=(u)=>revoked.push(u);
+for(let k=0;k<32;k++){
+  const text='批量文本'+k;
+  state.sessions[0].messages[0].text=text;
+  const b2=document.createElement('button');
+  await speakMessage(0,b2);
+  stopTtsPlayback();
+}
+assert(_ttsUrlCache.size<=30,'A20 缓存不超过 30 条: '+_ttsUrlCache.size);
+assert(revoked.length>=2,'A21 超限 URL 被 revoke');
+URL.createObjectURL=origCreate;
+
+document.getElementById('results').textContent=`RESULT: ${pass}/${pass+fail} PASSED`;
+</script>
+</body>
+</html>

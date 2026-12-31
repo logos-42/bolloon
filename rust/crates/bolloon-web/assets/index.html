@@ -557,6 +557,9 @@
   .msg-actions button:hover{background:var(--panel2);border-color:var(--line);color:var(--text)}
   /* 复制成功: 按钮变对勾并高亮 (1.2s 后复原) */
   .msg-actions button.copied{color:#3ddc84;border-color:rgba(61,220,132,.45);background:rgba(61,220,132,.10)}
+  .msg-actions button.speaking{color:#3ddc84;border-color:rgba(61,220,132,.45);background:rgba(61,220,132,.10)}
+  .msg-actions button.tts-busy svg{animation:msgttsSpin 1s linear infinite}
+  @keyframes msgttsSpin{to{transform:rotate(360deg)}}
   .pay-copy.copied{color:#3ddc84;border-color:rgba(61,220,132,.45)}
   .msg-actions svg{width:18px;height:18px}
   .menu{position:fixed;z-index:30;min-width:158px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:5px;box-shadow:0 12px 32px rgba(0,0,0,.28)}
@@ -2286,6 +2289,8 @@ const iconBranch=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" str
 const iconShare=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1"/></svg>`;
 const iconPencil=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>`;
 const iconRetry=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>`;
+const iconSpeak=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>`;
+const iconSpeakStop=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`;
 
 // 2026-11-04 (leo): 智能体列表 = 置顶优先, 组内按"最近有动静"倒序;
 // 会话列表 = 置顶优先, 组内按创建时间倒序。
@@ -2625,6 +2630,7 @@ function renderChat(){
         ${(m.images||[]).map(im=>`<img src="${im}" alt="">`).join('')}
       </div>
       <div class="msg-actions">
+        ${(m.role!=='user')?`<button class="tts-btn" title="朗读" aria-label="朗读" onclick="speakMessage(${i},this)">${iconSpeak}</button>`:''}
         <button title="复制" aria-label="复制" onclick="copyMessage(${i},this)">${iconCopy}</button>
         <button title="分支" aria-label="分支" onclick="branchMessage(${i})">${iconBranch}</button>
         <button title="分享链接" aria-label="分享链接" onclick="shareMessage(${i})">${iconShare}</button>
@@ -2922,6 +2928,56 @@ async function copyMessage(i,btn){
   const ok=await copyText(text);
   flashCopied(btn,ok,prev);
   toast(ok?'已复制':'复制失败，请手动选中后再试');
+}
+/* TTS 朗读 (2027-01-01): 消息旁播放按钮 → POST /api/tts → Audio 播放。
+   - 内存缓存音频 Blob URL (LRU 上限 30 条), 同文本秒播不重请求;
+   - 后端还有磁盘缓存 (~/.bolloon/tts-cache), 双层缓存;
+   - 播放中按钮变绿, 再点一下即停; 合成中按钮转圈。 */
+const _ttsUrlCache=new Map();
+let _ttsAudio=null,_ttsPlayingBtn=null,_ttsBusyBtn=null;
+const TTS_URL_CACHE_MAX=30;
+function stopTtsPlayback(){
+  if(_ttsAudio){_ttsAudio.onended=null;_ttsAudio.onerror=null;_ttsAudio.pause();_ttsAudio=null;}
+  if(_ttsPlayingBtn){_ttsPlayingBtn.classList.remove('speaking');_ttsPlayingBtn.innerHTML=iconSpeak;_ttsPlayingBtn=null;}
+}
+async function speakMessage(i,btn){
+  if(_ttsPlayingBtn===btn&&_ttsAudio){stopTtsPlayback();return;}
+  stopTtsPlayback();
+  const s=state.sessions.find(x=>x.id===state.active_session_id);
+  const m=s&&s.messages&&s.messages[i];
+  const text=String((m&&m.text)||'').trim();
+  if(!text){toast('这条消息没有可朗读的文本');return;}
+  if(text.length>4000){toast('文本超过 4000 字符，后端不支持单次合成这么长');return;}
+  _ttsBusyBtn=btn;btn.classList.add('tts-busy');
+  try{
+    let url=_ttsUrlCache.get(text);
+    if(!url){
+      const r=await fetch('/api/tts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});
+      const j=await r.json();
+      if(!j.ok)throw new Error(j.error||'TTS 合成失败');
+      const b64=j.wav_base64||'';
+      const bin=atob(b64);const bytes=new Uint8Array(bin.length);
+      for(let k=0;k<bin.length;k++)bytes[k]=bin.charCodeAt(k);
+      url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'}));
+      if(_ttsUrlCache.size>=TTS_URL_CACHE_MAX){
+        const first=_ttsUrlCache.keys().next().value;
+        URL.revokeObjectURL(_ttsUrlCache.get(first));
+        _ttsUrlCache.delete(first);
+      }
+      _ttsUrlCache.set(text,url);
+    }
+    btn.classList.remove('tts-busy');_ttsBusyBtn=null;
+    btn.innerHTML=iconSpeakStop;btn.classList.add('speaking');
+    _ttsPlayingBtn=btn;
+    _ttsAudio=new Audio(url);
+    _ttsAudio.onended=stopTtsPlayback;
+    _ttsAudio.onerror=stopTtsPlayback;
+    await _ttsAudio.play();
+  }catch(e){
+    btn.classList.remove('tts-busy');btn.innerHTML=iconSpeak;_ttsBusyBtn=null;
+    if(_ttsPlayingBtn===btn){_ttsPlayingBtn=null;btn.classList.remove('speaking');}
+    toast('朗读失败: '+(e&&e.message||e));
+  }
 }
 function editMessage(i){
   const s=state.sessions.find(x=>x.id===state.active_session_id);
