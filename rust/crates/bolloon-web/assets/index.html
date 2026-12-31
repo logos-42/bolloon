@@ -797,6 +797,9 @@
   body.desktop3col #topBar .top-live-btn.idle{opacity:.55}
   .tl-spin{width:13px;height:13px;border-radius:50%;border:2px solid rgba(127,127,127,.25);border-top-color:var(--accent,#c4d640);display:block;animation:spinRun .9s linear infinite}
   .top-live-btn.idle .tl-spin{animation:none;border-color:rgba(127,127,127,.3);border-top-color:rgba(127,127,127,.45)}
+  /* 2026-12-31 (用户: 常驻空闲状态): 空闲时按钮上直接写「空闲」二字, 状态一眼可读; 活动时切回转圈+徽标 */
+  .tl-label{font-size:11px;color:var(--muted);line-height:1}
+  .top-live-btn:not(.idle) .tl-label{display:none}
   .tl-count{position:absolute;top:-2px;right:-2px;min-width:14px;height:14px;border-radius:7px;background:var(--glow,#e05c5c);color:#1a1300;font-size:9.5px;font-weight:700;line-height:14px;text-align:center;padding:0 3px}
   .top-tabs-menu .tl-sec{font-size:10.5px;color:var(--muted);padding:4px 10px 2px;letter-spacing:.5px}
   .top-tabs-menu .tl-run-dot,.top-tabs-menu .tl-on-dot{flex:none;width:7px;height:7px;border-radius:50%;background:var(--glow,#e05c5c)}
@@ -1129,7 +1132,7 @@
     <button id="topTabsBtn" class="top-tabs-btn" type="button" aria-haspopup="menu" aria-expanded="false" title="左键打开标签栏：钱包 / 智能体 / 世界 / 群组 / 模型 / 退出">Bolloon <span class="tt-caret" aria-hidden="true">▾</span></button>
     <span class="grow"></span>
     <!-- 2026-12-31: 「活着」活动灯 — 有会话在跑/同伴在线就转圈, 点开活动面板并可直接跳转 -->
-    <button id="topLiveBtn" class="top-live-btn" type="button" aria-haspopup="menu" aria-expanded="false" title="活动面板"><span class="tl-spin" aria-hidden="true"></span><span class="tl-count" id="topLiveCount" hidden></span></button>
+    <button id="topLiveBtn" class="top-live-btn idle" type="button" aria-haspopup="menu" aria-expanded="false" title="活动面板"><span class="tl-spin" aria-hidden="true"></span><span class="tl-label" id="topLiveLabel">空闲</span><span class="tl-count" id="topLiveCount" hidden></span></button>
     <button id="dragonSubBtn" class="dragon-btn" title="订阅 Bolloon 更新（帛龙）" aria-label="订阅"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.6 15.2c-3.6-.6-6.2-3.9-5.6-7.5.6-3.6 3.9-6.2 7.5-5.6 2.6.4 4.7 2.2 5.4 4.6"/><path d="M12 8.6c-1.9 0-3.4 1.5-3.4 3.4s1.5 3.4 3.4 3.4 3.4-1.5 3.4-3.4"/><circle cx="18.4" cy="6.2" r="2.4"/><path d="M18.1 3.9c-.2-1.2.3-2.2 1.4-2.7M20.5 4.6c.9-.7 2-.9 3-.5"/><circle cx="19.2" cy="5.8" r=".5" fill="currentColor" stroke="none"/><path d="M16.2 6.9c-1.2-.6-2.2-.6-3.1 0"/></svg></button>
   </div>
   <!-- 2026-11-15: 顶部标签左键弹出的导航（放在拖拽区之外，避免点击被拖窗吞掉） -->
