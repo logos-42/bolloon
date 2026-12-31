@@ -53,11 +53,15 @@ pub struct ActivityEntry {
     pub agent_id: String,
     #[serde(default)]
     pub agent_name: String,
-    /// kind: session_reply | group_turn | tool | reach_out
+    /// kind: session_reply | group_turn | group_terminate | tool | reach_out
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
     pub summary: String,
+    /// 来源会话 id (2026-12-31): 有它前端「同伴动态」才能点击跳转到那条聊天线。
+    /// 群轮次/跨机等无会话来源的为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 fn state_path(home: &Path) -> PathBuf {
@@ -119,12 +123,14 @@ pub fn load_agents(home: &Path) -> Vec<RosterAgent> {
 }
 
 /// 追加一条活动记录 (best-effort; 失败不 panic 不影响主流程)
+/// `session_id`: 来源会话 (session_reply 类有, 群轮次等 None) — 前端点击跳转用
 pub fn record_activity(
     home: &Path,
     agent_id: &str,
     agent_name: &str,
     kind: &str,
     summary: &str,
+    session_id: Option<&str>,
 ) -> bool {
     if agent_id.trim().is_empty() {
         return false;
@@ -144,6 +150,9 @@ pub fn record_activity(
             .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
             .take(160)
             .collect(),
+        session_id: session_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
     };
     let line = match serde_json::to_string(&entry) {
         Ok(l) => l,
@@ -210,6 +219,10 @@ fn parse_entry(line: &str) -> Option<ActivityEntry> {
             .and_then(|x| x.as_str())
             .unwrap_or("")
             .to_string(),
+        session_id: v
+            .get("session_id")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string()),
     })
 }
 
@@ -307,14 +320,19 @@ pub fn agents_awareness_json(home: &Path, current_agent_id: &str) -> serde_json:
     let activity: Vec<serde_json::Value> = activity_recent(home, ACTIVITY_TAIL_LIMIT)
         .iter()
         .map(|e| {
-            serde_json::json!({
+            let mut o = serde_json::json!({
                 "ts_ms": e.ts_ms,
                 "agent_id": e.agent_id,
                 "agent_name": e.agent_name,
                 "kind": e.kind,
                 "summary": e.summary,
                 "ago": human_ago(e.ts_ms, now),
-            })
+            });
+            // session_id 只在有值时输出 (旧记录/群轮次没有) — 前端据此决定可不可点
+            if let Some(sid) = &e.session_id {
+                o["session_id"] = serde_json::Value::String(sid.clone());
+            }
+            o
         })
         .collect();
     serde_json::json!({
@@ -445,9 +463,17 @@ mod tests {
                 "小宝",
                 "session_reply",
                 &format!("第 {i} 轮回复"),
+                Some("sess-loop"),
             );
         }
-        record_activity(&dir, "agent-005", "下冰雹", "group_turn", "群里发了一句话");
+        record_activity(
+            &dir,
+            "agent-005",
+            "下冰雹",
+            "group_turn",
+            "群里发了一句话",
+            None,
+        );
         let tail = activity_recent(&dir, 3);
         assert_eq!(tail.len(), 3);
         assert_eq!(tail[2].agent_id, "agent-005", "尾部应是最新一条");
@@ -455,6 +481,12 @@ mod tests {
         let by = last_activity_by_agent(&dir);
         assert_eq!(by.get("agent-005").unwrap().summary, "群里发了一句话");
         assert!(by.get("agent-002").unwrap().summary.contains("第"));
+        // session_id 往返: 会话类有, 群类无
+        assert_eq!(
+            by.get("agent-002").unwrap().session_id.as_deref(),
+            Some("sess-loop")
+        );
+        assert_eq!(by.get("agent-005").unwrap().session_id, None);
     }
 
     #[test]
@@ -483,7 +515,7 @@ mod tests {
             ]),
             "a1",
         );
-        record_activity(&dir, "a2", "乙", "session_reply", "干了活");
+        record_activity(&dir, "a2", "乙", "session_reply", "干了活", Some("sess-x"));
         let v = agents_awareness_json(&dir, "a1");
         assert_eq!(v["current"], "a1");
         let agents = v["agents"].as_array().unwrap();
@@ -491,6 +523,8 @@ mod tests {
         assert_eq!(agents[0]["is_current"], true);
         assert_eq!(agents[1]["online"], true, "刚有活动的同伴应在线");
         assert!(v["activity"].as_array().unwrap().len() >= 1);
+        // session_id 透传到 activity 面 (前端点击跳转的依据)
+        assert_eq!(v["activity"][0]["session_id"], "sess-x");
     }
 
     #[test]

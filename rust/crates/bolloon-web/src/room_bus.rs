@@ -539,6 +539,7 @@ pub fn spawn_reports(
                     &agent.name,
                     kind,
                     if summary.is_empty() { "群轮次结束" } else { &summary },
+                    None, // 群轮次无单一会话来源, 前端不可点跳转
                 );
             }
             if !clean.is_empty() {

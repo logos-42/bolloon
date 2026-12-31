@@ -3326,6 +3326,7 @@ async fn remember_turn(
                     &aname,
                     "session_reply",
                     &summary,
+                    Some(&sid),
                 );
             }
         }

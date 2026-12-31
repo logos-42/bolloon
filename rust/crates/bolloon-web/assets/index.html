@@ -412,6 +412,9 @@
   .peers-sec{color:var(--muted)}
   .peer-ev{display:flex;align-items:center;gap:7px;padding:5px 8px;border-radius:8px;cursor:default}
   .peer-ev:hover{background:var(--panel2)}
+  /* 2026-12-31: 带来源会话的动态可点 → 跳到那条聊天线 */
+  .peer-ev.jump{cursor:pointer}
+  .peer-ev.jump:hover{background:var(--panel2);outline:1px solid var(--border)}
   .peer-kind{flex:none;font-size:10px;line-height:1;padding:3px 6px;border-radius:5px;
     background:var(--panel2);color:var(--muted);border:1px solid var(--line)}
   .peer-txt{min-width:0;flex:1}
@@ -2247,12 +2250,25 @@ function renderPeerActivity(){
     const ag=(state.agents||[]).find(x=>x.id===e.agent_id);
     const nm=escapeHTML(e.agent_name||ag&&ag.name||e.agent_id);
     const kindTag=({session_reply:'会话',group_turn:'商议',group_terminate:'散会',tool:'工具',reach_out:'跨机'})[e.kind]||'活动';
-    return `<div class="peer-ev">
+    // 2026-12-31: 带来源会话的动态可点 → 跳到那条聊天线 (同伴干了什么, 一眼跟进)
+    const jump=e.session_id
+      ?` jump" onclick="jumpPeer('${escapeHTML(e.agent_id)}','${escapeHTML(e.session_id)}')" title="跳到这条对话"`
+      :'"';
+    return `<div class="peer-ev${jump}">
       <span class="peer-kind">${kindTag}</span>
       <div class="peer-txt"><b>${nm}</b><small>${escapeHTML(String(e.summary||'').slice(0,44))}</small></div>
       <span class="peer-ago">${escapeHTML(e.ago||'')}</span>
     </div>`;
   }).join('');
+}
+
+/* 2026-12-31 (同伴动态点击跳转): 会话在本页列表里 → 直接 pickSession (它会顺带切 agent);
+   会话不在列表 (别的进程/旧数据) → 至少切到那个智能体; 都不行就如实提示。 */
+function jumpPeer(aid,sid){
+  const s=(state.sessions||[]).find(x=>x.id===sid);
+  if(s){pickSession(sid);return;}
+  if(aid&&(state.agents||[]).some(x=>x.id===aid)){pickAgent(aid);return;}
+  toast('那条对话不在当前列表里（可能来自别的进程）');
 }
 
 // 同机同伴感知轮询 (15s): 只拉一个轻量只读接口, 失败静默
