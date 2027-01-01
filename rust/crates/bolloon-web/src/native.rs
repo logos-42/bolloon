@@ -3448,7 +3448,7 @@ pub(crate) async fn maybe_veto_initiative(st: &AppState, text: &str) {
     }
 }
 
-async fn remember_user(st: &AppState, text: &str, session_id: Option<&str>) {    if text.trim().is_empty() {
+pub(crate) async fn remember_user(st: &AppState, text: &str, session_id: Option<&str>) {    if text.trim().is_empty() {
         return;
     }
     // 主动性空闲时钟: 用户每说一句就归零 (主动性不许在用户在场时打扰)
@@ -3489,7 +3489,7 @@ async fn remember_user(st: &AppState, text: &str, session_id: Option<&str>) {   
 }
 
 /// 收尾写回 (assistant 侧; `user_saved=true` 表示用户那条已由 `remember_user` 写过)
-async fn remember_turn(
+pub(crate) async fn remember_turn(
     st: &AppState,
     text: &str,
     reply: &str,

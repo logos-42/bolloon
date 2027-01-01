@@ -604,13 +604,27 @@ impl<S: LoopStrategy> KernelLoop<S> {
                 let outcome = self.harness.gate(call.clone()).await;
                 obs.on_tool_result(turn, &call, &outcome).await;
                 executed.push(call.clone());
-                let (out_txt, tool_ok) = match &outcome {
+                // 2027-01-01 (Computer Use): 工具 evidence 里的 `images`（data URL 数组）
+                // 搬进 tool 消息的视觉附件 —— 截屏类工具的产出"模型直接看得到"，
+                // 不再只有文件路径。output 文本保持精简（不含 base64）。
+                let (out_txt, tool_ok, tool_images) = match &outcome {
                     bolloon_harness::GateOutcome {
                         denied: Some(d), ..
-                    } => (format!("DENIED: {}", d.reason), false),
+                    } => (format!("DENIED: {}", d.reason), false, vec![]),
                     _ => {
                         let r = outcome.result.clone().expect("非 denied 必有 result");
-                        (r.output.clone(), r.ok)
+                        let imgs = r
+                            .evidence
+                            .as_ref()
+                            .and_then(|e| e.get("images"))
+                            .and_then(|v| v.as_array())
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        (r.output.clone(), r.ok, imgs)
                     }
                 };
                 tool_messages.push(ChatMessage {
@@ -618,7 +632,7 @@ impl<S: LoopStrategy> KernelLoop<S> {
                     content: out_txt,
                     name: None,
                     tool_call_id: Some(tc.id.clone()),
-                    images: vec![],
+                    images: tool_images,
                     tool_calls: None,
                     reasoning_content: None,
                 });

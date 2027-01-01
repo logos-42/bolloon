@@ -588,6 +588,10 @@
   .composer-grip:hover{background:linear-gradient(180deg,rgba(142,197,255,.35),transparent)}
   .composer .edit-btn{display:grid;place-items:center;width:36px;height:38px;padding:0;border-radius:11px;flex:none}
   .composer .edit-btn svg{width:17px;height:17px}
+  /* 语音按钮 (2027-01-01): 按下变红脉冲=录音中; 转圈=处理中 */
+  .voice-btn.voice-rec{color:#ff5a5a;border-color:rgba(255,90,90,.5);background:rgba(255,90,90,.12);animation:voicePulse 1.2s ease-in-out infinite}
+  @keyframes voicePulse{50%{box-shadow:0 0 0 6px rgba(255,90,90,.15)}}
+  .voice-btn.tts-busy svg{animation:msgttsSpin 1s linear infinite}
   .composer #send{min-width:58px;display:grid;place-items:center;background:linear-gradient(135deg,var(--accent),#9fb52f);border-color:var(--accent);color:#1a1300;font-weight:600;box-shadow:0 1px 0 rgba(0,0,0,.06)}
   .composer #send:hover{filter:brightness(1.06)}
   /* 终止态: 与发送同一 bolloon 色系 (accent #c4d640), 只是更亮一档 + 方块图标, 不引入外部品牌色 */
@@ -1420,6 +1424,13 @@
         </svg>
       </button>
       <button id="atBtn" class="edit-btn world-only" title="指定接话的智能体 / 群组（不指定=默认本机智能体）">@</button>
+      <button id="voiceBtn" class="edit-btn voice-btn" title="按住说话（松开发送；按下即预截屏）" aria-label="按住说话">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="9" y="2.5" width="6" height="11" rx="3"></rect>
+          <path d="M5 11a7 7 0 0 0 14 0"></path>
+          <path d="M12 18v3.5"></path>
+        </svg>
+      </button>
       <button class="primary" id="send">发送</button>
     </div>
     <div class="composer-footer">
@@ -2299,6 +2310,8 @@ const iconPencil=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" str
 const iconRetry=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>`;
 const iconSpeak=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>`;
 const iconSpeakStop=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`;
+const iconMic=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3.5"/></svg>`;
+const iconMicOff=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11" rx="3" fill="currentColor" opacity=".35"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3.5"/></svg>`;
 
 // 2026-11-04 (leo): 智能体列表 = 置顶优先, 组内按"最近有动静"倒序;
 // 会话列表 = 置顶优先, 组内按创建时间倒序。
@@ -2985,6 +2998,94 @@ async function speakMessage(i,btn){
     btn.classList.remove('tts-busy');btn.innerHTML=iconSpeak;_ttsBusyBtn=null;
     if(_ttsPlayingBtn===btn){_ttsPlayingBtn=null;btn.classList.remove('speaking');}
     toast('朗读失败: '+(e&&e.message||e));
+  }
+}
+/* ---------- 语音操控智能体 (2027-01-01): 按住说话 ----------
+   - 按下 = 预截屏热缓存 (预知性: "看看屏幕"秒回); 松开 = ASR→声纹门禁→工具循环→TTS
+   - 录音 MediaRecorder → AudioContext 解码 → 混单声道 → 16bit PCM WAV → POST /api/voice/agent
+   - owner 声纹通过才授予键鼠 (服务端 grants); 陌生人/未注册 = 只读工具面
+   - 回复音频直接播放; 转写与回复进当前会话 (服务端已落盘, 前端本地同形状追加) */
+function pickRecorderMime(){
+  const cands=['audio/webm;codecs=opus','audio/webm','audio/mp4','audio/ogg;codecs=opus'];
+  return (window.MediaRecorder&&MediaRecorder.isTypeSupported)?(cands.find(m=>MediaRecorder.isTypeSupported(m))||''):'';
+}
+function mixdownMono(buf){
+  const ch=buf.numberOfChannels,len=buf.length,out=new Float32Array(len);
+  for(let c=0;c<ch;c++){const d=buf.getChannelData(c);for(let i=0;i<len;i++)out[i]+=d[i]/ch;}
+  return out;
+}
+function floatToWavPcmB64(f32,rate){
+  const n=f32.length,buf=new ArrayBuffer(44+n*2),v=new DataView(buf);
+  const ws=(o,s)=>{for(let i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i));};
+  ws(0,'RIFF');v.setUint32(4,36+n*2,true);ws(8,'WAVE');ws(12,'fmt ');
+  v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,rate,true);v.setUint32(28,rate*2,true);v.setUint16(32,2,true);
+  v.setUint16(34,16,true);ws(36,'data');v.setUint32(40,n*2,true);
+  for(let i=0;i<n;i++){const s=Math.max(-1,Math.min(1,f32[i]));v.setInt16(44+i*2,s<0?s*0x8000:s*0x7fff,true);}
+  let bin='';const bytes=new Uint8Array(buf);
+  for(let i=0;i<bytes.length;i+=0x8000)bin+=String.fromCharCode.apply(null,bytes.subarray(i,Math.min(bytes.length,i+0x8000)));
+  return btoa(bin);
+}
+let _voiceRec=null,_voiceChunks=null,_voiceBtn=null;
+async function voiceStart(btn){
+  if(_voiceRec)return;
+  if(!navigator.mediaDevices||!window.MediaRecorder){toast('此浏览器不支持录音（麦克风需要 https 或 localhost 环境）');return;}
+  const mime=pickRecorderMime();
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    // 预知性: 按下即预截屏 (fire-and-forget, 不阻塞录音)
+    fetch('/api/voice/agent',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({warm:true})}).catch(()=>{});
+    _voiceChunks=[];
+    const rec=new MediaRecorder(stream,mime?{mimeType:mime}:undefined);
+    rec.ondataavailable=e=>{if(e.data&&e.data.size)_voiceChunks.push(e.data);};
+    rec.onstop=async()=>{stream.getTracks().forEach(t=>t.stop());await voiceFinish();};
+    rec.start();
+    _voiceRec=rec;_voiceBtn=btn;
+    btn.classList.add('voice-rec');btn.innerHTML=iconMicOff;btn.title='松开发送';
+  }catch(e){toast('无法获取麦克风: '+(e&&e.message||e));}
+}
+function voiceStop(){
+  const rec=_voiceRec;if(!rec)return;
+  _voiceRec=null;
+  if(_voiceBtn){_voiceBtn.classList.remove('voice-rec');_voiceBtn.innerHTML=iconMic;_voiceBtn.title='按住说话（松开发送；按下即预截屏）';}
+  try{rec.stop();}catch(e){}
+}
+async function voiceFinish(){
+  const btn=_voiceBtn||$('voiceBtn');
+  try{
+    const chunks=_voiceChunks;_voiceChunks=null;
+    if(!chunks||!chunks.length){toast('没有录到内容');return;}
+    const blob=new Blob(chunks,{type:(chunks[0]&&chunks[0].type)||'audio/webm'});
+    const ab=await blob.arrayBuffer();
+    const ac=new (window.AudioContext||window.webkitAudioContext)();
+    const buf=await ac.decodeAudioData(ab);
+    const dur=buf.duration;
+    const b64=floatToWavPcmB64(mixdownMono(buf),buf.sampleRate);
+    ac.close().catch(()=>{});
+    if(dur<0.6){toast('太短了：按住说完再松开');return;}
+    if(btn)btn.classList.add('tts-busy');
+    const r=await fetch('/api/voice/agent',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({audio_base64:b64,session_id:state.active_session_id||''})});
+    const j=await r.json();
+    if(btn)btn.classList.remove('tts-busy');
+    if(!j.ok){toast('语音失败: '+(j.error||'未知'));return;}
+    if(j.gate&&j.owner!=='owner')toast(j.gate);
+    const s=state.sessions.find(x=>x.id===state.active_session_id);
+    if(s){
+      s.messages=s.messages||[];
+      s.messages.push({role:'user',text:j.transcript||'(语音)',time:new Date().toISOString()});
+      s.messages.push({role:'assistant',text:j.reply||'',time:new Date().toISOString()});
+      renderChat();renderSidebar();
+    }else if(j.reply){toast(j.reply);}
+    if(j.audio&&j.audio.wav_base64){
+      const bin=atob(j.audio.wav_base64);const bytes=new Uint8Array(bin.length);
+      for(let k=0;k<bin.length;k++)bytes[k]=bin.charCodeAt(k);
+      const url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'}));
+      const a=new Audio(url);a.onended=()=>URL.revokeObjectURL(url);
+      a.play().catch(()=>{});
+    }
+  }catch(e){
+    if(btn)btn.classList.remove('tts-busy');
+    toast('语音处理失败: '+(e&&e.message||e));
   }
 }
 function editMessage(i){
@@ -4526,6 +4627,14 @@ $('editBtn').onclick=()=>{
   t.focus();
 };
 $('send').onclick=()=>{if(isBusy())stopStreaming();else send();};
+/* 语音按钮: 按住说话, 松开发送 (pointerleave 兜底防卡录音) */
+{
+  const vb=$('voiceBtn');
+  vb.addEventListener('pointerdown',e=>{e.preventDefault();voiceStart(vb);});
+  vb.addEventListener('pointerup',e=>{e.preventDefault();voiceStop();});
+  vb.addEventListener('pointerleave',()=>{if(_voiceRec)voiceStop();});
+  vb.addEventListener('contextmenu',e=>e.preventDefault());
+}
 $('input').addEventListener('keydown',e=>{
   if(e.key==='Enter'&&!e.shiftKey){
     if(e.isComposing||e.keyCode===229)return; // 输入法组词确认（中/英文候选），不触发发送

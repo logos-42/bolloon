@@ -20,6 +20,7 @@ pub mod directory;
 pub mod dispatch_check;
 pub mod documents;
 pub mod domain_tools;
+pub mod computer_use;
 pub mod dream;
 pub mod econ_tools;
 pub mod efficode;

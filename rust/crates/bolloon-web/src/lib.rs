@@ -56,6 +56,8 @@ pub mod updater;
 /// DID 真人验证门（个人发币前置）
 pub mod verify;
 pub mod vision;
+/// 实时语音操控智能体 (2027-01-01): 语音 → ASR → 声纹门禁 → 工具循环 → TTS
+pub mod voice_agent;
 pub mod wallet;
 /// 钱包私钥本地加密（口令 PBKDF2 → AES-256-GCM；备份串可跨设备）
 pub mod wallet_crypto;

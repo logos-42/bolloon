@@ -17,7 +17,7 @@ use std::time::Duration;
 
 /// 用当前激活的 OpenAI 兼容 provider 调 `/audio/transcriptions`。
 /// 返回 None = 没配置 Key/BaseURL，交给本地 whisper 的错误提示。
-async fn remote_asr(audio: &[u8]) -> Option<Json<serde_json::Value>> {
+pub(crate) async fn remote_asr(audio: &[u8]) -> Option<Json<serde_json::Value>> {
     let cfg = bolloon_llm::config_store::load();
     let p = cfg.providers.get(&cfg.active_provider)?;
     let key = std::env::var("OPENAI_API_KEY").unwrap_or_else(|_| p.api_key.clone());
@@ -115,28 +115,43 @@ pub async fn asr(body: Bytes) -> Json<serde_json::Value> {
             "hint": "眼镜端应 POST 完整 WAV (16kHz/mono/16bit)"
         }));
     }
+    match transcribe_wav_bytes(&body).await {
+        Ok(text) => Json(serde_json::json!({
+            "ok": true,
+            "text": text,
+            "ms": started.elapsed().as_millis() as u64,
+        })),
+        Err(e) => Json(serde_json::json!({ "ok": false, "text": "", "error": e })),
+    }
+}
 
+/// 供语音智能体链路复用：WAV bytes → 文本。
+/// 顺序与 /api/asr 完全一致：装了本地 whisper 用本地；没装回退远程；
+/// 都没有 ⇒ Err（带可操作的人话提示）。绝不返回假成功。
+pub(crate) async fn transcribe_wav_bytes(body: &[u8]) -> Result<String, String> {
     let bin = asr_bin();
     let model = asr_model();
     // 手机/无 whisper 的机器：回退到用户已配置的 OpenAI 兼容 Whisper API
     if !bin.exists() || !model.exists() {
-        if let Some(remote) = remote_asr(&body).await {
-            return remote;
+        if let Some(remote) = remote_asr(body).await {
+            let v = remote.0;
+            if v["ok"].as_bool().unwrap_or(false) {
+                return Ok(v["text"].as_str().unwrap_or("").trim().to_string());
+            }
+            return Err(v["error"].as_str().unwrap_or("远程 ASR 失败").to_string());
         }
     }
     if !bin.exists() {
-        return Json(serde_json::json!({
-            "ok": false, "text": "",
-            "error": format!("whisper-cli 不存在: {}", bin.display()),
-            "hint": "设 BOLLOON_ASR_BIN，或跑 scripts/setup-asr.sh 安装 whisper.cpp；也可在「模型」里配置 OpenAI Key 走远程转写"
-        }));
+        return Err(format!(
+            "whisper-cli 不存在: {}（设 BOLLOON_ASR_BIN，或跑 scripts/setup-asr.sh；也可在「模型」里配置 OpenAI Key 走远程转写）",
+            bin.display()
+        ));
     }
     if !model.exists() {
-        return Json(serde_json::json!({
-            "ok": false, "text": "",
-            "error": format!("模型不存在: {}", model.display()),
-            "hint": "设 BOLLOON_ASR_MODEL，或跑 scripts/setup-asr.sh 下载 ggml 模型；也可在「模型」里配置 OpenAI Key 走远程转写"
-        }));
+        return Err(format!(
+            "ASR 模型不存在: {}（设 BOLLOON_ASR_MODEL，或跑 scripts/setup-asr.sh）",
+            model.display()
+        ));
     }
 
     // 落临时文件（whisper-cli 只吃文件路径）
@@ -147,62 +162,54 @@ pub async fn asr(body: Bytes) -> Json<serde_json::Value> {
         std::process::id(),
         chrono::Utc::now().timestamp_millis()
     ));
-    if let Err(e) = std::fs::write(&wav_path, &body) {
-        return Json(serde_json::json!({
-            "ok": false, "text": "",
-            "error": format!("写临时文件失败: {e}")
-        }));
+    if let Err(e) = std::fs::write(&wav_path, body) {
+        return Err(format!("写临时文件失败: {e}"));
     }
 
     let output = tokio::time::timeout(
         Duration::from_secs(90),
-        tokio::process::Command::new(&bin)
-            .arg("-m")
-            .arg(&model)
-            .arg("-f")
-            .arg(&wav_path)
-            .arg("-l")
-            .arg(asr_lang())
-            .arg("-nt") // 不要时间戳
-            .arg("-np") // 不要进度/系统信息
-            .output(),
+        {
+            let mut cmd = tokio::process::Command::new(&bin);
+            // dyld 兜底: whisper-cli 的动态库就装在同目录, 但安装器的 rpath 可能指向
+            // 已被清理的临时目录 (2027-01-01 实测) ⇒ 显式补 DYLD_LIBRARY_PATH
+            if let Some(dir) = bin.parent() {
+                if dir.join("libwhisper.1.dylib").exists() || dir.join("libwhisper.dylib").exists() {
+                    cmd.env("DYLD_LIBRARY_PATH", dir);
+                }
+            }
+            cmd.arg("-m")
+                .arg(&model)
+                .arg("-f")
+                .arg(&wav_path)
+                .arg("-l")
+                .arg(asr_lang())
+                .arg("-nt") // 不要时间戳
+                .arg("-np") // 不要进度/系统信息
+                .output()
+        },
     )
     .await;
 
     let _ = std::fs::remove_file(&wav_path);
 
-    let text = match output {
-        Err(_) => {
-            return Json(serde_json::json!({
-                "ok": false, "text": "", "error": "whisper 超时 (90s)"
-            }));
-        }
-        Ok(Err(e)) => {
-            return Json(serde_json::json!({
-                "ok": false, "text": "", "error": format!("启动 whisper 失败: {e}")
-            }));
-        }
+    match output {
+        Err(_) => Err("whisper 超时 (90s)".into()),
+        Ok(Err(e)) => Err(format!("启动 whisper 失败: {e}")),
         Ok(Ok(out)) => {
             if !out.status.success() {
                 let stderr = String::from_utf8_lossy(&out.stderr);
-                return Json(serde_json::json!({
-                    "ok": false, "text": "",
-                    "error": format!("whisper 退出码 {:?}", out.status.code()),
-                    "stderr": stderr.chars().take(400).collect::<String>()
-                }));
+                return Err(format!(
+                    "whisper 退出码 {:?}: {}",
+                    out.status.code(),
+                    stderr.chars().take(400).collect::<String>()
+                ));
             }
-            String::from_utf8_lossy(&out.stdout)
+            Ok(String::from_utf8_lossy(&out.stdout)
                 .lines()
                 .map(|l| l.trim())
                 .filter(|l| !l.is_empty() && !l.starts_with('['))
                 .collect::<Vec<_>>()
-                .join(" ")
+                .join(" "))
         }
-    };
-
-    Json(serde_json::json!({
-        "ok": true,
-        "text": text,
-        "ms": started.elapsed().as_millis() as u64,
-    }))
+    }
 }

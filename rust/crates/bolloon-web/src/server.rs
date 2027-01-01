@@ -639,6 +639,12 @@ pub fn app(state: AppState) -> Router {
         .route("/api/asr", post(crate::asr::asr))
         .route("/api/tts", post(crate::tts::tts))
         .route("/api/tts/providers", get(crate::tts::providers))
+        // 语音操控智能体 (2027-01-01): 语音 → ASR → 声纹门禁 → 工具循环 → TTS
+        .route("/api/voice/agent", post(crate::voice_agent::voice_agent))
+        .route("/api/voiceprint/enroll", post(crate::voice_agent::voiceprint_enroll))
+        .route("/api/voiceprint/list", get(crate::voice_agent::voiceprint_list))
+        .route("/api/voiceprint/remove", post(crate::voice_agent::voiceprint_remove))
+        .route("/api/voiceprint/ungrant", post(crate::voice_agent::voiceprint_ungrant))
         // 眼镜最小化后的实时意图 → OrbitDB(intent-stream) → 群聊 prompt
         .route("/api/intent/observe", post(crate::native::intent_observe))
         .route("/api/identity/env", get(crate::native::identity_env))

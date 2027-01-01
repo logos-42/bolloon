@@ -19,6 +19,7 @@ pub mod state;
 pub mod twilio;
 pub mod tts;
 pub mod voice;
+pub mod voiceprint;
 
 use std::time::Duration;
 

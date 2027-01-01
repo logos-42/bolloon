@@ -208,6 +208,9 @@ pub fn builtin_tool_defs() -> Vec<ToolDef> {
     defs.extend(crate::mail_tools::mail_tool_defs());
     // 同机智能体名册 (2026-12-31): 内部同伴感知 — 名册 + 最近活动, 只读默认放行
     defs.extend(crate::roster::roster_tool_defs());
+    // Computer Use (2027-01-01): 截屏/OCR/键鼠/窗口 — 截屏与窗口只读默认放行,
+    // 键鼠写操作 default_allowed=false (harness 门), 语音入口另有声纹 owner 门禁
+    defs.extend(crate::computer_use::computer_tool_defs());
     defs
 }
 
@@ -227,6 +230,8 @@ pub struct BuiltinExecutor {
     scratch: Arc<crate::scratch_tools::ScratchExecutor>,
     /// 插件执行器（与 scratch 共享同一 ScriptRunPort；方法型返回正文，脚本型真执行）
     plugin: Arc<crate::plugin_tools::PluginExecutor>,
+    /// Computer Use 工具族（截屏/键鼠/窗口；非 macOS 如实报不可用）
+    computer: Arc<crate::computer_use::ComputerExecutor>,
     /// 经济层工具上下文（None = 未接线，执行时如实说"未启用"）
     econ: Option<crate::econ_tools::EconTools>,
     /// 邮件工具上下文（None = 没配账号 / 未注入，执行时如实说"未接线"）
@@ -252,7 +257,7 @@ impl BuiltinExecutor {
         script_run: crate::scratch::ScriptRunPort,
         tap: Option<crate::tool_output::ToolOutputTapRef>,
     ) -> Self {
-        let mut shell = ShellExecutor::with_mode(cancel, bypass);
+        let mut shell = ShellExecutor::with_mode(cancel.clone(), bypass);
         if let Some(tap) = tap {
             shell = shell.with_output_tap(tap);
         }
@@ -269,6 +274,7 @@ impl BuiltinExecutor {
                 script_run.clone(),
             )),
             plugin: Arc::new(crate::plugin_tools::PluginExecutor::new(script_run)),
+            computer: Arc::new(crate::computer_use::ComputerExecutor::new(cancel.clone())),
             econ: None,
             mail: None,
         }
@@ -312,6 +318,8 @@ impl ToolExecutor for BuiltinExecutor {
             "shell" => self.shell.execute(call).await,
             // 同机同伴感知 (2026-12-31): 只读本地名册与活动日志, 同步执行
             "agents_roster" => crate::roster::execute_sync(&call),
+            // Computer Use 工具族 (2027-01-01): 截屏/键鼠/窗口, 同步执行
+            n if n.starts_with("computer_") => self.computer.execute(&call),
             "run_scratch_script" => self.scratch.execute(call).await,
             "run_plugin" => self.plugin.execute(call).await,
             "group_invite" | "group_join" | "group_members" | "group_read" | "immune_report"
