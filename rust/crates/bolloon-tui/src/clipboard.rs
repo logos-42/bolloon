@@ -272,7 +272,8 @@ mod tests {
         let dest = tmp_dest("override");
         let _ = std::fs::remove_file(&dest);
 
-        let n = run_shell_to_png("printf '\\x89PNG\\r\\n\\x1a'", &dest).unwrap();
+        // POSIX 八进制转义: dash(Linux /bin/sh) 与 bash(macOS /bin/sh) 都支持; \xNN 是 bash 扩展
+        let n = run_shell_to_png("printf '\\211PNG\\r\\n\\032'", &dest).unwrap();
 
         assert_eq!(n, 7, "写的必须是命令的真实输出 (PNG 签名 7 字节)");
         let got = std::fs::read(&dest).unwrap();

@@ -267,11 +267,11 @@ fn install(exe: &std::path::Path, port: u16, data_dir: &std::path::Path) -> anyh
         let unit_path = unit_dir.join("bolloon.service");
         std::fs::write(&unit_path, systemd_unit_xml(&exe.display().to_string(), port))?;
         for args in [
-            ["--user", "daemon-reload"],
-            ["--user", "enable", "--now", "bolloon.service"],
+            vec!["--user", "daemon-reload"],
+            vec!["--user", "enable", "--now", "bolloon.service"],
         ] {
             let out = std::process::Command::new("systemctl")
-                .args(args)
+                .args(&args)
                 .output()
                 .map_err(|e| anyhow::anyhow!("systemctl {} 失败: {e}", args.join(" ")))?;
             anyhow::ensure!(
@@ -281,7 +281,7 @@ fn install(exe: &std::path::Path, port: u16, data_dir: &std::path::Path) -> anyh
                 String::from_utf8_lossy(&out.stderr)
             );
         }
-        println!("已安装并启动 (systemd user unit): {unit_path}");
+        println!("已安装并启动 (systemd user unit): {}", unit_path.display());
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
@@ -373,7 +373,7 @@ fn status(data_dir: &std::path::Path) -> anyhow::Result<()> {
             .output();
         let s = out
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_else(|| "unknown".into());
+            .unwrap_or_else(|_| "unknown".into());
         println!("systemd user unit: bolloon.service = {s}");
     }
     Ok(())
