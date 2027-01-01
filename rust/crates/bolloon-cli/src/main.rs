@@ -24,6 +24,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod chat_command;
 mod learning;
 mod pty_daemon;
+mod service;
 mod slash;
 
 /// SGR 鼠标上报守卫: TUI 退出时务必关掉, 否则终端残留鼠标模式
@@ -58,6 +59,19 @@ enum Commands {
     Web {
         #[arg(long, default_value_t = 54188)]
         port: u16,
+    },
+    /// 后台监督 web：崩溃自动重启 (意外退出自愈; 干净退出才收工)
+    Daemon {
+        #[arg(long, default_value_t = 54188)]
+        port: u16,
+        /// 连续崩溃上限 (防疯狂重启; 活过 5 分钟计数归零)
+        #[arg(long, default_value_t = 20)]
+        max_restarts: u32,
+    },
+    /// 开机自启 service (macOS=launchd KeepAlive / Linux=systemd user unit)
+    Service {
+        #[command(subcommand)]
+        action: service::ServiceAction,
     },
     /// 显示运行状态
     Status,
@@ -476,6 +490,10 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Some(Commands::Web { port }) => run_web(port).await,
+        Some(Commands::Daemon { port, max_restarts }) => {
+            service::run_daemon(&data_dir(), port, max_restarts).await
+        }
+        Some(Commands::Service { action }) => service::run_service(&action, &data_dir()),
         Some(Commands::Status) => run_status(),
         Some(Commands::Memory { action }) => run_memory(action).await,
         Some(Commands::Task { action }) => run_task(action),
