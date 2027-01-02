@@ -426,7 +426,14 @@ mod tests {
     #[tokio::test]
     async fn daemon_respawns_after_crash_and_stops_on_clean_exit() {
         // 用一个"跑完就 exit 0"的假 exe: 第一次 exit 1 (崩溃→重拉), 第二次 exit 0 (干净→收工)
-        let dir = std::env::temp_dir().join(format!("bolloon-daemon-test-{}", std::process::id()));
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "bolloon-daemon-test-{}-{nanos}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("fake-bolloon");
         std::fs::write(

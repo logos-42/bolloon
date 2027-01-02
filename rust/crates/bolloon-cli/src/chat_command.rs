@@ -4217,6 +4217,9 @@ mod tests {
         a.save().unwrap();
         let mut b = sess();
         b.dir = a.dir.clone();
+        // 同一毫秒内建的两个会话 new_id 可能相同; 换到共享会话目录后须重新取唯一 ID,
+        // 否则 b.save() 会覆盖 a.json (Linux 时钟分辨率高时必现, macOS 偶发)
+        b.id = b.unique_id();
         push(&mut b, "user", "乙的消息");
         b.save().unwrap();
 

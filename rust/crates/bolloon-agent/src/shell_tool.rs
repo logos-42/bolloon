@@ -959,8 +959,16 @@ mod tests {
     }
 
     fn tap_dir(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("bolloon-shell-tap-{name}"));
-        let _ = std::fs::remove_dir_all(&d);
+        // 唯一临时目录: 固定名在多 cargo 进程并行时会被 remove_dir_all 互相拆台(ETXTBSY / 0 chunk 假红)
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let d = std::env::temp_dir().join(format!(
+            "bolloon-shell-tap-{}-{}-{nanos}",
+            name,
+            std::process::id()
+        ));
         std::fs::create_dir_all(&d).unwrap();
         d
     }
@@ -993,7 +1001,7 @@ mod tests {
         for _ in 0..60 {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             mid = tap.chunks.load(Ordering::Relaxed);
-            if mid > 0 || task.is_finished() {
+            if mid > 0 {
                 break;
             }
         }
