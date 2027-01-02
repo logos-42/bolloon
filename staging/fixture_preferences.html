@@ -137,6 +137,11 @@ let uiLang='zh', applyI18nCalls=0; function applyI18n(){applyI18nCalls++;}
 let apiLog=[], apiReply={};
 async function api(path,opt){apiLog.push({path,opt});return typeof apiReply==='function'?apiReply(path,opt):apiReply;}
 let toasts=[];function toast(m){toasts.push(m);}
+// 原生弹窗桩：并轨代码捕获 _nativeAlert 时绑定的是记录版，回落分支可断言
+window.__nativeAlertLog=[];
+window.alert=(m)=>window.__nativeAlertLog.push(String(m));
+window.__nativeConfirm=false;
+window.confirm=()=>window.__nativeConfirm;
 function refreshUpdate(){apiLog.push({path:'/api/update'});return Promise.resolve({available:false});}
 let state={profile:{name:'测试',did:'me',avatar:''},settings:{provider:'默认',model:'default'},phone:{bound:true}};
 function renderAvatarChoices(){}
@@ -476,11 +481,26 @@ async function sharePlugin(name){
   toasts.push('分享串:'+r.blob);
 }
 async function removePlugin(name){
-  if(!confirm('删除插件「'+name+'」？')) return;
+  if(!(await uiConfirm('删除插件「'+name+'」？'))) return;
   const r=await api('/api/plugins/remove',{method:'POST',body:JSON.stringify({name})});
   if(!r.ok){ toast(r.error||'删除失败'); return; }
   toasts.push('已删除'); await loadPlugins();
 }
+// ↓ C 口径并轨：alert / confirm 走 Tauri 原生弹窗桥（从 index.html 原样抽取）
+window.sysDialog=async function(message,opt){
+  const o=opt||{};
+  const r=await tauriBridge('sys_dialog',{title:o.title||'Bolloon',message:String(message),kind:o.kind||'info',buttons:o.buttons||'ok'});
+  return (r&&r.ok)?r:null;
+};
+const _nativeAlert=window.alert.bind(window);
+window.alert=(m)=>{
+  if(window.__TAURI__&&window.__TAURI__.core){sysDialog(String(m),{kind:'info'});}
+  else _nativeAlert(String(m));
+};
+window.uiConfirm=async function(msg){
+  const r=await sysDialog(String(msg),{kind:'warning',buttons:'ok_cancel'});
+  return r?!!r.confirmed:window.confirm(String(msg));
+};
 async function loadPluginsForPrefs(){
   try{
     const r=await api('/api/plugins');const box=document.getElementById('prefPluginList');if(!box)return;
@@ -615,13 +635,30 @@ const DEFAULT_PREFS={
   apiLog=[]; $('prefPluginList').querySelector('[data-share]').onclick();
   await new Promise(r=>setTimeout(r,10));
   assert('C7 插件分享走 /api/plugins/share', apiLog.some(x=>x.path.startsWith('/api/plugins/share'))&&toasts.some(t=>t.includes('SHARE_BLOB')));
-  window.confirm=()=>true; apiLog=[]; $('prefPluginList').querySelector('[data-rm]').onclick();
+  window.confirm=()=>true; apiLog=[]; tauriReply={ok:true,confirmed:true}; $('prefPluginList').querySelector('[data-rm]').onclick();
   await new Promise(r=>setTimeout(r,10));
   assert('C8 插件删除走 /api/plugins/remove', apiLog.some(x=>x.path==='/api/plugins/remove'));
   apiLog=[]; await loadPlugins();
   assert('C9 loadPlugins 并轨转发设置中心渲染', apiLog.some(x=>x.path==='/api/plugins')&&$('prefPluginList').innerHTML.includes('data-plugin-row'));
   $('profileDlg').close(); apiLog=[]; await openPlugins();
   assert('C10 openPlugins 转发设置中心', $('profileDlg').open&&$('prefBrowserFold').open);
+  // D 口径并轨：alert / confirm 走 Tauri 原生弹窗桥
+  tauriCalls=[]; tauriReply={ok:true,confirmed:null};
+  window.alert('原生弹窗并轨测试');
+  await new Promise(r=>setTimeout(r,10));
+  assert('D1 alert 并轨 sys_dialog（提示型 ok）', tauriCalls.some(c=>c.cmd==='sys_dialog'&&c.args.message==='原生弹窗并轨测试'&&c.args.buttons==='ok'&&c.args.kind==='info'));
+  tauriReply={ok:true,confirmed:true};
+  const cy=await uiConfirm('确认并轨?');
+  assert('D2 uiConfirm 走 sys_dialog ok_cancel 且确认返回 true', cy===true&&tauriCalls.some(c=>c.cmd==='sys_dialog'&&c.args.buttons==='ok_cancel'&&c.args.kind==='warning'));
+  tauriReply={ok:true,confirmed:false};
+  assert('D3 uiConfirm 拒绝返回 false', (await uiConfirm('确认并轨?'))===false);
+  const tKeep=window.__TAURI__; window.__TAURI__=null;
+  window.__nativeConfirm=true; tauriCalls=[];
+  assert('D4 无 Tauri 时 uiConfirm 回落原生 confirm', (await uiConfirm('回落?'))===true&&tauriCalls.length===0);
+  window.alert('回落提示');
+  assert('D4 无 Tauri 时 alert 回落原生', window.__nativeAlertLog.includes('回落提示')&&tauriCalls.length===0);
+  window.__TAURI__=tKeep;
+  assert('D5 prompt 保留原生（不假并轨）', typeof window.prompt==='function'&&!window.prompt.toString().includes('sys_dialog'));
   document.getElementById('results').textContent=results.join('\n')+'\nTOTAL '+results.length+' PASS '+results.filter(x=>x.startsWith('PASS')).length;
 })().catch(e=>{document.getElementById('results').textContent='THROW: '+(e&&e.stack||e);});
 </script></body></html>

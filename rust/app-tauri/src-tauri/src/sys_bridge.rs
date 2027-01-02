@@ -81,24 +81,49 @@ pub async fn sys_sound(name: String) -> Result<Value, String> {
 }
 
 /// 原生桌面弹窗（tauri-plugin-dialog，非阻塞，不打断智能体循环）
+/// - `buttons` 省略 / `"ok"`：提示型（alert 并轨），fire-and-forget
+/// - `"ok_cancel"`：确认型（confirm 并轨），等待用户选择返回 `confirmed`
 #[tauri::command]
 pub async fn sys_dialog(
     app: AppHandle,
     title: String,
     message: String,
     kind: Option<String>,
+    buttons: Option<String>,
 ) -> Result<Value, String> {
     let k = match kind.as_deref().unwrap_or("info") {
         "warning" => tauri_plugin_dialog::MessageDialogKind::Warning,
         "error" => tauri_plugin_dialog::MessageDialogKind::Error,
         _ => tauri_plugin_dialog::MessageDialogKind::Info,
     };
-    app.dialog()
-        .message(message)
-        .title(title)
-        .kind(k)
-        .show(|_| {});
-    Ok(json!({ "ok": true, "channel": "tauri-dialog" }))
+    let confirm_mode = dialog_buttons(buttons.as_deref()).is_some();
+    let mut builder = app.dialog().message(message).title(title).kind(k);
+    if confirm_mode {
+        builder = builder.buttons(dialog_buttons(buttons.as_deref()).unwrap());
+    }
+    if confirm_mode {
+        // 确认型：等用户点选，把 bool 回传前端（不阻塞事件循环）
+        let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+        builder.show(move |confirmed| {
+            let _ = tx.send(confirmed);
+        });
+        let confirmed = rx
+            .await
+            .map_err(|_| "弹窗通道已关闭".to_string())?;
+        Ok(json!({ "ok": true, "channel": "tauri-dialog", "confirmed": confirmed }))
+    } else {
+        builder.show(|_| {});
+        Ok(json!({ "ok": true, "channel": "tauri-dialog", "confirmed": serde_json::Value::Null }))
+    }
+}
+
+/// 前端按钮语义 → 插件按钮枚举；None = 提示型（单按钮）
+fn dialog_buttons(spec: Option<&str>) -> Option<tauri_plugin_dialog::MessageDialogButtons> {
+    match spec {
+        Some("ok_cancel") => Some(tauri_plugin_dialog::MessageDialogButtons::OkCancel),
+        Some("yes_no") => Some(tauri_plugin_dialog::MessageDialogButtons::YesNo),
+        None | Some("ok") | Some(_) => None,
+    }
 }
 
 /// 用系统默认或指定浏览器打开链接（tauri-plugin-opener）
@@ -207,5 +232,11 @@ mod tests {
         assert!(safe_url("javascript:alert(1)").is_err());
         assert_eq!(to_tauri_combo("Meta+,"), if cfg!(target_os = "macos") { "Cmd+," } else { "Super+," });
         assert_eq!(to_tauri_combo("Ctrl+Shift+M"), "Ctrl+Shift+M");
+        // 确认型按钮解析：ok_cancel / yes_no 进确认通道，其余保持提示型
+        assert!(dialog_buttons(Some("ok_cancel")).is_some());
+        assert!(dialog_buttons(Some("yes_no")).is_some());
+        assert!(dialog_buttons(Some("ok")).is_none());
+        assert!(dialog_buttons(None).is_none());
+        assert!(dialog_buttons(Some("乱写")).is_none());
     }
 }

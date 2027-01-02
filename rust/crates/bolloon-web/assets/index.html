@@ -5226,7 +5226,7 @@ async function payWorldCard(id){
   const q=await api('/api/world/pay',{method:'POST',body:JSON.stringify({card_id:id})}).catch(e=>({error:e.message}));
   if(q.error||q.ok===false){toast('报价失败: '+(q.error||'未知'));return;}
   const amt=q.amount_atomic, to=q.pay_to;
-  const ok1=confirm(`x402 报价 | 收款: ${to} | 金额: ${amt} 原子 (${q.currency}/${q.network}) | 用钱包转账后填交易哈希。继续?`);
+  const ok1=await uiConfirm(`x402 报价 | 收款: ${to} | 金额: ${amt} 原子 (${q.currency}/${q.network}) | 用钱包转账后填交易哈希。继续?`);
   if(!ok1)return;
   const tx=await askText('付款交易哈希','','0x + 64 hex; 多 RPC 读链核验后由卖方交付内容');
   if(!tx||!tx.trim())return;
@@ -6664,7 +6664,7 @@ async function walletRestore(){
   const blob=prompt('粘贴备份串：'); if(!blob)return;
   const p=prompt('输入该钱包口令：'); if(!p)return;
   let ow=false;
-  try{ const s=await api('/api/wallet/status'); if(s.exists) ow=confirm('本机已有钱包，是否覆盖为备份里的钱包？'); }catch(_){}
+  try{ const s=await api('/api/wallet/status'); if(s.exists) ow=await uiConfirm('本机已有钱包，是否覆盖为备份里的钱包？'); }catch(_){}
   try{ const r=await api('/api/wallet/restore',{method:'POST',body:JSON.stringify({blob,passphrase:p,overwrite:ow})}); if(!r.ok){toast(r.error||'恢复失败');return;} toast('已恢复并解锁 '+String(r.address||'').slice(0,10)+'…'); await loadWallet(); }catch(e){toast('恢复失败：'+e.message);}
 }
 async function walletPush(){
@@ -6721,7 +6721,7 @@ async function sharePlugin(name){
   }catch(e){ toast('分享失败：'+e.message); }
 }
 async function removePlugin(name){
-  if(!confirm('删除插件「'+name+'」？')) return;
+  if(!(await uiConfirm('删除插件「'+name+'」？'))) return;
   try{
     const r=await api('/api/plugins/remove',{method:'POST',body:JSON.stringify({name})});
     if(!r.ok){ toast(r.error||'删除失败'); return; }
@@ -7240,6 +7240,23 @@ async function tauriBridge(cmd,args){
   }catch(e){ return {ok:false,error:String(e)}; }
   return null;
 }
+/* ── C 口径并轨 (2027-01-02): alert / confirm 统一走 Tauri 原生弹窗桥，Web 回落浏览器原生 ──
+   prompt 无原生文本输入弹窗（tauri-plugin-dialog 不提供），保留浏览器原生，不假并轨。
+   挂到 window：主脚本 30 处 alert / 3 处 confirm 调用点运行时经全局查找命中。 */
+window.sysDialog=async function(message,opt){
+  const o=opt||{};
+  const r=await tauriBridge('sys_dialog',{title:o.title||'Bolloon',message:String(message),kind:o.kind||'info',buttons:o.buttons||'ok'});
+  return (r&&r.ok)?r:null;
+};
+const _nativeAlert=window.alert.bind(window);
+window.alert=(m)=>{
+  if(window.__TAURI__&&window.__TAURI__.core){sysDialog(String(m),{kind:'info'});}
+  else _nativeAlert(String(m));
+};
+window.uiConfirm=async function(msg){
+  const r=await sysDialog(String(msg),{kind:'warning',buttons:'ok_cancel'});
+  return r?!!r.confirmed:window.confirm(String(msg));
+};
 function playWebAudioSound(name){
   try{
     const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return false;
