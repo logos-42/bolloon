@@ -8,7 +8,12 @@
   </div>
   <iframe id="webViewFrame" style="width:100%;height:calc(100% - 40px);border:1px solid var(--line);border-radius:8px;background:#fff"></iframe>
 </dialog>
-<div id="desktopPopup" class="desktop-popup" hidden></div><div class="pref-groups" id="prefGroups">
+<div id="desktopPopup" class="desktop-popup" hidden></div>
+<!-- openSettings 真函数所需最小 DOM（与 index.html 同 id） -->
+<input id="profileName" hidden><input id="profileAvatarFile" hidden><div id="avatarPresets" hidden></div>
+<div id="settingsModelLabel" hidden></div><div id="settingsUpdateStatus" hidden></div><details id="loginFold" hidden></details>
+<dialog id="profileDlg"><div id="profileDlgBody"></div></dialog>
+<div class="pref-groups" id="prefGroups">
     <details class="pref-group" id="prefSystemFold">
       <summary>🔔 系统与通知</summary>
       <div class="pref-body">
@@ -57,6 +62,31 @@
           <input id="rcTarget" placeholder="地址 URL 或 user@host" style="flex:1" />
           <button class="mini" id="rcAddBtn">添加</button>
         </div>
+        <!-- C 口径并轨 (2027-01-02): 原 #connDlg 内置工具 / MCP / 跨机对端整体并入设置中心 -->
+        <details id="prefToolsFold" style="margin-top:10px">
+          <summary style="cursor:pointer;font-weight:500">🔌 连接与工具（内置工具 / MCP 服务器 / 跨机对端）</summary>
+          <div id="prefToolsBody" style="margin-top:6px">
+            <details open>
+              <summary style="cursor:pointer;font-weight:500">🧰 内置工具（Harness 门禁）</summary>
+              <div id="connTools" style="font-size:12px"><div class="hint">展开后加载…</div></div>
+            </details>
+            <details open style="margin-top:10px">
+              <summary style="cursor:pointer;font-weight:500">🕸 MCP 服务器（应用/工具连接）</summary>
+              <div id="connMcp" style="font-size:12px"><div class="hint">展开后加载…</div></div>
+              <div class="row" style="gap:6px;margin-top:8px;align-items:center">
+                <input id="mcpName" placeholder="名称 (如 filesystem)" style="width:130px" />
+                <input id="mcpCmd" placeholder="命令 (如 npx @modelcontextprotocol/server-fs)" style="flex:1" />
+                <input id="mcpArgs" placeholder="参数 (JSON 数组或空格分隔)" style="flex:1" />
+                <button class="mini" id="mcpAddBtn">添加</button>
+              </div>
+              <div class="hint">写入全局 ~/.bolloon/mcp.json · 运行中的智能体用 <b>/reload-mcp</b> 重载后生效；调用时仍走 Harness fail-closed 门禁</div>
+            </details>
+            <details style="margin-top:10px">
+              <summary style="cursor:pointer;font-weight:500">🌍 跨机连接（目录对端）</summary>
+              <div id="connPeers" style="font-size:12px"><div class="hint">展开后加载…</div></div>
+            </details>
+          </div>
+        </details>
       </div>
     </details>
     <details class="pref-group" id="prefBrowserFold">
@@ -68,8 +98,17 @@
         <div id="prefExtList" style="max-height:110px;overflow:auto;font-size:11px"></div>
         <div class="row" style="gap:6px"><button class="mini" id="prefExtScanBtn">只读盘点</button><button class="mini" id="prefExtBackupBtn">导出清单备份</button></div>
         <div class="hint" id="prefExtResult"></div>
-        <div class="hint">Bolloon 自身插件（启用/停用真影响执行与自动更新）</div>
-        <div id="prefPluginList" style="max-height:110px;overflow:auto;font-size:11px"></div>
+        <!-- C 口径并轨 (2027-01-02): 原 #pluginsDlg 新建/导入/分享/删除整体并入设置中心 -->
+        <div class="hint">Bolloon 自身插件（启用/停用真影响执行与自动更新；支持新建 / 分享 / 导入 / 删除）</div>
+        <div id="prefPluginList" style="max-height:140px;overflow:auto;font-size:11px"></div>
+        <div style="margin-top:8px;border-top:1px solid var(--line);padding-top:8px">
+          <div class="hint" style="margin-bottom:4px">新建插件（本机）</div>
+          <div class="row"><input id="plugName" placeholder="插件名" style="flex:1" autocomplete="off"><input id="plugDesc" placeholder="一句话描述（可选）" style="flex:2" autocomplete="off"></div>
+          <div class="row"><textarea id="plugBody" placeholder="插件内容（做法 / 提示词 / 脚本，≤4000 字）" rows="3" style="flex:1"></textarea></div>
+          <div class="row"><button class="mini" id="plugCreateBtn" type="button">创建插件</button></div>
+          <div class="hint" style="margin-bottom:4px">导入别人分享的插件</div>
+          <div class="row"><input id="plugBlob" placeholder="粘贴插件分享串" style="flex:1" autocomplete="off"><button class="mini" id="plugImportBtn" type="button">导入</button></div>
+        </div>
         <div class="hint">电脑数据迁移与导出（排除私钥 / API key / 凭据）</div>
         <div class="row" style="gap:6px"><button class="mini" id="prefDataExportBtn">生成导出包</button><button class="mini" id="prefDataExportsBtn">查看导出包</button></div>
         <div class="row" style="gap:6px;align-items:center"><input id="prefImportPath" placeholder="导入 .tar.gz 路径" style="flex:1" /><button class="mini" id="prefDataImportBtn">导入</button></div>
@@ -99,7 +138,10 @@ let apiLog=[], apiReply={};
 async function api(path,opt){apiLog.push({path,opt});return typeof apiReply==='function'?apiReply(path,opt):apiReply;}
 let toasts=[];function toast(m){toasts.push(m);}
 function refreshUpdate(){apiLog.push({path:'/api/update'});return Promise.resolve({available:false});}
-function openSettings(){apiLog.push({path:'openSettings'});}
+let state={profile:{name:'测试',did:'me',avatar:''},settings:{provider:'默认',model:'default'},phone:{bound:true}};
+function renderAvatarChoices(){}
+function renderSettingsUpdate(){}
+function refreshPhone(){}
 function openDashboard(){apiLog.push({path:'openDashboard'});}
 let tauriCalls=[], tauriReply=null, tauriListeners={};
 window.__TAURI__={core:{invoke:(cmd,args)=>{tauriCalls.push({cmd,args});return Promise.resolve(typeof tauriReply==='function'?tauriReply(cmd,args):tauriReply);},
@@ -368,12 +410,88 @@ async function loadBrowsers(){
     if(r.selected)sel.value=r.selected.browser_id;
   }catch(_){}
 }
+// ↓ 以下函数均从 index.html 原样抽取（C 口径并轨后）
+function openSettings(focus){
+  $('profileName').value=state.profile.name;
+  $('profileAvatarFile').dataset.avatar=state.profile.avatar||'';
+  renderAvatarChoices('avatarPresets',state.profile.did||'me',state.profile.avatar);
+  $('settingsModelLabel').textContent=(state.settings.provider||'默认')+' / '+(state.settings.model||'default');
+  renderSettingsUpdate();
+  refreshPhone();
+  const lf=$('loginFold');if(lf)lf.open=!(state.phone&&state.phone.bound);
+  document.getElementById('profileDlg').showModal();
+  // C 口径并轨 (2027-01-02): 旧 #connDlg / #pluginsDlg 已并入设置中心，入口直达对应分组并按需加载
+  const tf=$('prefToolsFold');
+  if(tf&&tf.open){loadConnTools();loadConnMcp();loadConnPeers();}
+  if(focus==='conn'||focus==='plugins'){
+    const fold=$(focus==='conn'?'prefConnFold':'prefBrowserFold');
+    if(fold)fold.open=true;
+    const target=$(focus==='conn'?'prefToolsFold':'prefPluginList');
+    if(focus==='conn'){
+      if(target)target.open=true;
+      loadConnTools();loadConnMcp();loadConnPeers();
+    }else loadPluginsForPrefs();
+    if(target&&typeof target.scrollIntoView==='function')target.scrollIntoView({block:'nearest'});
+  }
+}
+async function openConnDlg(){ openSettings('conn'); }
+async function openPlugins(){ openSettings('plugins'); }
+async function loadPlugins(){ if(typeof loadPluginsForPrefs==='function')await loadPluginsForPrefs(); }
+const EFF_LABEL={read:'📖 只读',write:'✍ 写入',shell:'⌨ 命令行',network:'🌐 网络',payment:'💰 支付',scratch:'🧪 临时脚本'};
+async function loadConnTools(){
+  const box=$('connTools');
+  const j=await api('/api/agent/tools').catch(()=>null);
+  if(!j||!j.ok||!j.tools){box.innerHTML='<div class="hint">拉取失败（后端不可用）</div>';return;}
+  const groups={};
+  j.tools.forEach(t=>{(groups[t.effect]=groups[t.effect]||[]).push(t);});
+  box.innerHTML=`<div class="hint" style="margin:4px 0">共 ${j.count} 个内置工具 · 真源 = Harness builtin_tool_defs：<b style="color:#6dd58c">自动放行</b> = 只读默认门开；<b style="color:#e0b04c">需授权</b> = 调用时要过显式授权门（fail-closed）</div>`+
+    Object.entries(groups).map(([eff,ts])=>`
+    <details ${eff==='read'?'open':''} style="margin:6px 0">
+      <summary style="cursor:pointer">${EFF_LABEL[eff]||eff} · ${ts.length} 个</summary>
+      <div style="padding:4px 0 4px 12px">${ts.map(t=>`
+        <div class="conn-tool"><span class="badge ${t.default_allowed?'ok':'warn'}">${t.default_allowed?'自动放行':'需授权'}</span><b>${escapeHTML(t.name)}</b><small>${escapeHTML(String(t.description||'').slice(0,64))}</small></div>`).join('')}
+      </div>
+    </details>`).join('');
+}
+async function loadConnMcp(){
+  const box=$('connMcp');
+  const j=await api('/api/agent/mcp').catch(()=>null);
+  if(!j||!j.ok){box.innerHTML='<div class="hint">拉取失败</div>';return;}
+  box.innerHTML=j.count
+    ?`<div class="hint" style="margin:4px 0">${j.count} 个已配置 (全局 + 项目合并)</div>`+j.servers.map(s=>`
+      <div class="conn-tool"><span class="badge ${s.source==='global'?'ok':'warn'}">${s.source==='global'?'全局':'项目'}</span><b>${escapeHTML(s.name)}</b><small>${escapeHTML(s.command||s.url||'')}${(Array.isArray(s.args)&&s.args.length)?' '+escapeHTML(s.args.join(' ')):''}</small></div>`).join('')
+    :'<div class="hint">还没有配置 MCP 服务器 — 下面添加一个，或手写 ~/.bolloon/mcp.json</div>';
+}
+async function loadConnPeers(){
+  const box=$('connPeers');
+  const j=await api('/api/directory/peers').catch(()=>null);
+  const peers=(j&&j.peers)||[];
+  box.innerHTML=peers.length
+    ?peers.map(p=>`<div class="conn-tool"><span class="badge ok">对端</span><b>${escapeHTML(p.name||p.url||'')}</b><small>${escapeHTML(p.url||'')}</small></div>`).join('')
+    :'<div class="hint">还没有跨机对端 — 通讯录里用「连接码」交换名片后出现在这里</div>';
+}
+async function sharePlugin(name){
+  const r=await api('/api/plugins/share?name='+encodeURIComponent(name));
+  if(!r.ok){ toast(r.error||'分享失败'); return; }
+  toasts.push('分享串:'+r.blob);
+}
+async function removePlugin(name){
+  if(!confirm('删除插件「'+name+'」？')) return;
+  const r=await api('/api/plugins/remove',{method:'POST',body:JSON.stringify({name})});
+  if(!r.ok){ toast(r.error||'删除失败'); return; }
+  toasts.push('已删除'); await loadPlugins();
+}
 async function loadPluginsForPrefs(){
   try{
     const r=await api('/api/plugins');const box=document.getElementById('prefPluginList');if(!box)return;
     const ps=r.plugins||[];
-    box.innerHTML=ps.length?ps.map(p=>`<div class="pref-shortcut-row"><span>${escapeHTML(p.name)}</span><input type="checkbox" data-plugin="${escapeHTML(p.name)}" ${p.enabled===false?'':'checked'} /></div>`).join(''):'<div class="hint">暂无插件</div>';
+    box.innerHTML=ps.length?ps.map(p=>`<div class="pref-shortcut-row" data-plugin-row="${escapeHTML(p.name)}">
+      <span>${escapeHTML(p.name)} <small style="color:var(--muted)">${p.origin==='learned'?'生成':'内置'}</small></span>
+      <span style="flex:none"><input type="checkbox" data-plugin="${escapeHTML(p.name)}" ${p.enabled===false?'':'checked'} title="启用/停用" /> <button class="mini" data-share="${escapeHTML(p.name)}" type="button">分享</button> <button class="mini" data-rm="${escapeHTML(p.name)}" type="button">删除</button></span>
+    </div>`).join(''):'<div class="hint">暂无插件</div>';
     box.querySelectorAll('[data-plugin]').forEach(cb=>cb.onchange=()=>prefApi('/api/plugins/enable',{name:cb.dataset.plugin,enabled:cb.checked}));
+    box.querySelectorAll('[data-share]').forEach(b=>b.onclick=()=>sharePlugin(b.dataset.share));
+    box.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>removePlugin(b.dataset.rm));
   }catch(_){}
 }
 $('langSel').onchange=()=>{
@@ -465,6 +583,45 @@ const DEFAULT_PREFS={
   await consumePopupQueue();
   clearInterval(popupPollTimer); popupPollTimer=null;
   assert('A6 后端 popup 队列被消费并展示 ['+$('desktopPopup').textContent+']', $('desktopPopup').textContent.includes('费用不足'));
+  // C 口径并轨：connDlg / pluginsDlg 功能并入设置中心五分组
+  assert('C1 连接与工具已并入 prefConnFold', ['prefToolsFold','connTools','connMcp','connPeers','mcpAddBtn'].every(id=>!!$(id))&&$('prefConnFold').contains($('prefToolsFold')));
+  assert('C1 插件新建/导入已并入 prefBrowserFold', ['plugName','plugDesc','plugBody','plugCreateBtn','plugBlob','plugImportBtn'].every(id=>!!$(id))&&$('prefBrowserFold').contains($('plugCreateBtn')));
+  assert('C1 旧弹窗 DOM 不再存在', !$('connDlg')&&!$('pluginsDlg')&&!$('pluginsList'));
+  apiReply=(path)=>{
+    if(path==='/api/agent/tools')return {ok:true,count:2,tools:[{name:'computer_screenshot',description:'截屏',effect:'read',default_allowed:true},{name:'computer_click',description:'点击',effect:'write',default_allowed:false}]};
+    if(path==='/api/agent/mcp')return {ok:true,count:1,servers:[{name:'filesystem',command:'npx fs',source:'global'}]};
+    if(path==='/api/directory/peers')return {ok:true,peers:[{name:'A100',url:'http://10.0.0.1:54188'}]};
+    if(path==='/api/plugins')return {ok:true,plugins:[{name:'示例<插件>',origin:'learned',enabled:true}]};
+    if(path==='/api/plugins/share?name='+encodeURIComponent('示例<插件>'))return {ok:true,blob:'SHARE_BLOB'};
+    if(path==='/api/plugins/remove')return {ok:true};
+    if(path==='/api/plugins/enable')return {ok:true};
+    return {ok:true,preferences:DEFAULT_PREFS};
+  };
+  apiLog=[]; openSettings('conn');
+  await new Promise(r=>setTimeout(r,10));
+  assert('C2 openSettings(conn) 展开对应分组并加载三段', $('prefConnFold').open&&$('prefToolsFold').open
+    &&apiLog.some(x=>x.path==='/api/agent/tools')&&apiLog.some(x=>x.path==='/api/agent/mcp')&&apiLog.some(x=>x.path==='/api/directory/peers'));
+  assert('C2 内置工具 / MCP / 对端渲染真实数据', $('connTools').innerHTML.includes('computer_screenshot')&&$('connMcp').innerHTML.includes('filesystem')&&$('connPeers').innerHTML.includes('A100'));
+  $('profileDlg').close(); apiLog=[]; await openConnDlg();
+  await new Promise(r=>setTimeout(r,10));
+  assert('C3 openConnDlg 转发设置中心而非旧弹窗', $('profileDlg').open&&apiLog.some(x=>x.path==='/api/agent/tools'));
+  apiLog=[]; openSettings('plugins');
+  await new Promise(r=>setTimeout(r,10));
+  assert('C4 openSettings(plugins) 展开浏览器分组并加载插件', $('prefBrowserFold').open&&apiLog.some(x=>x.path==='/api/plugins'));
+  assert('C5 设置中心插件行含启停/分享/删除', $('prefPluginList').innerHTML.includes('示例&lt;插件&gt;')
+    &&!!$('prefPluginList').querySelector('[data-plugin]')&&!!$('prefPluginList').querySelector('[data-share]')&&!!$('prefPluginList').querySelector('[data-rm]'));
+  apiLog=[]; $('prefPluginList').querySelector('[data-plugin]').checked=false; $('prefPluginList').querySelector('[data-plugin]').onchange();
+  assert('C6 插件启停走 /api/plugins/enable', apiLog.some(x=>x.path==='/api/plugins/enable'&&x.opt.body.includes('"enabled":false')));
+  apiLog=[]; $('prefPluginList').querySelector('[data-share]').onclick();
+  await new Promise(r=>setTimeout(r,10));
+  assert('C7 插件分享走 /api/plugins/share', apiLog.some(x=>x.path.startsWith('/api/plugins/share'))&&toasts.some(t=>t.includes('SHARE_BLOB')));
+  window.confirm=()=>true; apiLog=[]; $('prefPluginList').querySelector('[data-rm]').onclick();
+  await new Promise(r=>setTimeout(r,10));
+  assert('C8 插件删除走 /api/plugins/remove', apiLog.some(x=>x.path==='/api/plugins/remove'));
+  apiLog=[]; await loadPlugins();
+  assert('C9 loadPlugins 并轨转发设置中心渲染', apiLog.some(x=>x.path==='/api/plugins')&&$('prefPluginList').innerHTML.includes('data-plugin-row'));
+  $('profileDlg').close(); apiLog=[]; await openPlugins();
+  assert('C10 openPlugins 转发设置中心', $('profileDlg').open&&$('prefBrowserFold').open);
   document.getElementById('results').textContent=results.join('\n')+'\nTOTAL '+results.length+' PASS '+results.filter(x=>x.startsWith('PASS')).length;
 })().catch(e=>{document.getElementById('results').textContent='THROW: '+(e&&e.stack||e);});
 </script></body></html>

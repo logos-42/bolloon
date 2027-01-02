@@ -1618,6 +1618,31 @@
           <input id="rcTarget" placeholder="地址 URL 或 user@host" style="flex:1" />
           <button class="mini" id="rcAddBtn">添加</button>
         </div>
+        <!-- C 口径并轨 (2027-01-02): 原 #connDlg 内置工具 / MCP / 跨机对端整体并入设置中心 -->
+        <details id="prefToolsFold" style="margin-top:10px">
+          <summary style="cursor:pointer;font-weight:500">🔌 连接与工具（内置工具 / MCP 服务器 / 跨机对端）</summary>
+          <div id="prefToolsBody" style="margin-top:6px">
+            <details open>
+              <summary style="cursor:pointer;font-weight:500">🧰 内置工具（Harness 门禁）</summary>
+              <div id="connTools" style="font-size:12px"><div class="hint">展开后加载…</div></div>
+            </details>
+            <details open style="margin-top:10px">
+              <summary style="cursor:pointer;font-weight:500">🕸 MCP 服务器（应用/工具连接）</summary>
+              <div id="connMcp" style="font-size:12px"><div class="hint">展开后加载…</div></div>
+              <div class="row" style="gap:6px;margin-top:8px;align-items:center">
+                <input id="mcpName" placeholder="名称 (如 filesystem)" style="width:130px" />
+                <input id="mcpCmd" placeholder="命令 (如 npx @modelcontextprotocol/server-fs)" style="flex:1" />
+                <input id="mcpArgs" placeholder="参数 (JSON 数组或空格分隔)" style="flex:1" />
+                <button class="mini" id="mcpAddBtn">添加</button>
+              </div>
+              <div class="hint">写入全局 ~/.bolloon/mcp.json · 运行中的智能体用 <b>/reload-mcp</b> 重载后生效；调用时仍走 Harness fail-closed 门禁</div>
+            </details>
+            <details style="margin-top:10px">
+              <summary style="cursor:pointer;font-weight:500">🌍 跨机连接（目录对端）</summary>
+              <div id="connPeers" style="font-size:12px"><div class="hint">展开后加载…</div></div>
+            </details>
+          </div>
+        </details>
       </div>
     </details>
     <details class="pref-group" id="prefBrowserFold">
@@ -1629,8 +1654,17 @@
         <div id="prefExtList" style="max-height:110px;overflow:auto;font-size:11px"></div>
         <div class="row" style="gap:6px"><button class="mini" id="prefExtScanBtn">只读盘点</button><button class="mini" id="prefExtBackupBtn">导出清单备份</button></div>
         <div class="hint" id="prefExtResult"></div>
-        <div class="hint">Bolloon 自身插件（启用/停用真影响执行与自动更新）</div>
-        <div id="prefPluginList" style="max-height:110px;overflow:auto;font-size:11px"></div>
+        <!-- C 口径并轨 (2027-01-02): 原 #pluginsDlg 新建/导入/分享/删除整体并入设置中心 -->
+        <div class="hint">Bolloon 自身插件（启用/停用真影响执行与自动更新；支持新建 / 分享 / 导入 / 删除）</div>
+        <div id="prefPluginList" style="max-height:140px;overflow:auto;font-size:11px"></div>
+        <div style="margin-top:8px;border-top:1px solid var(--line);padding-top:8px">
+          <div class="hint" style="margin-bottom:4px">新建插件（本机）</div>
+          <div class="row"><input id="plugName" placeholder="插件名" style="flex:1" autocomplete="off"><input id="plugDesc" placeholder="一句话描述（可选）" style="flex:2" autocomplete="off"></div>
+          <div class="row"><textarea id="plugBody" placeholder="插件内容（做法 / 提示词 / 脚本，≤4000 字）" rows="3" style="flex:1"></textarea></div>
+          <div class="row"><button class="mini" id="plugCreateBtn" type="button">创建插件</button></div>
+          <div class="hint" style="margin-bottom:4px">导入别人分享的插件</div>
+          <div class="row"><input id="plugBlob" placeholder="粘贴插件分享串" style="flex:1" autocomplete="off"><button class="mini" id="plugImportBtn" type="button">导入</button></div>
+        </div>
         <div class="hint">电脑数据迁移与导出（排除私钥 / API key / 凭据）</div>
         <div class="row" style="gap:6px"><button class="mini" id="prefDataExportBtn">生成导出包</button><button class="mini" id="prefDataExportsBtn">查看导出包</button></div>
         <div class="row" style="gap:6px;align-items:center"><input id="prefImportPath" placeholder="导入 .tar.gz 路径" style="flex:1" /><button class="mini" id="prefDataImportBtn">导入</button></div>
@@ -1670,34 +1704,6 @@
   <iframe id="webViewFrame" style="width:100%;height:calc(100% - 40px);border:1px solid var(--line);border-radius:8px;background:#fff"></iframe>
 </dialog>
 <div id="desktopPopup" class="desktop-popup" hidden></div>
-
-<!-- 连接与工具 (2026-12-31, 用户: 智能体连接应用/工具) —
-     内置工具清单 (真源 Harness builtin_tool_defs, 门禁口径原样展示) + MCP 服务器配置 (真源 mcp.json) + 跨机连接 -->
-<dialog id="connDlg">
-  <h3 style="margin:0 0 6px" data-i18n="connTools">连接与工具</h3>
-  <div style="max-height:60vh;overflow:auto;padding-right:4px">
-    <details open>
-      <summary style="cursor:pointer;font-weight:500">🔌 内置工具（Harness 门禁）</summary>
-      <div id="connTools" style="font-size:12px"><div class="hint">加载中…</div></div>
-    </details>
-    <details open style="margin-top:10px">
-      <summary style="cursor:pointer;font-weight:500">🕸 MCP 服务器（应用/工具连接）</summary>
-      <div id="connMcp" style="font-size:12px"><div class="hint">加载中…</div></div>
-      <div class="row" style="gap:6px;margin-top:8px;align-items:center">
-        <input id="mcpName" placeholder="名称 (如 filesystem)" style="width:130px" />
-        <input id="mcpCmd" placeholder="命令 (如 npx @modelcontextprotocol/server-fs)" style="flex:1" />
-        <input id="mcpArgs" placeholder="参数 (JSON 数组或空格分隔)" style="flex:1" />
-        <button class="mini" id="mcpAddBtn">添加</button>
-      </div>
-      <div class="hint">写入全局 ~/.bolloon/mcp.json · 运行中的智能体用 <b>/reload-mcp</b> 重载后生效；调用时仍走 Harness fail-closed 门禁</div>
-    </details>
-    <details style="margin-top:10px">
-      <summary style="cursor:pointer;font-weight:500">🌍 跨机连接（目录对端）</summary>
-      <div id="connPeers" style="font-size:12px"><div class="hint">加载中…</div></div>
-    </details>
-  </div>
-  <div class="row" style="margin-top:10px"><button onclick="document.getElementById('connDlg').close()">关闭</button></div>
-</dialog>
 
 <!-- 看板 (2026-12-31): 智能体/会话/运行状态/感知/调度 一屏总览 -->
 <dialog id="dashDlg" style="min-width:520px">
@@ -1787,28 +1793,6 @@
   <div id="walletAgentBox" class="hint"></div>
 
   <div class="row" style="margin-top:12px"><button onclick="document.getElementById('walletDlg').close()">关闭</button></div>
-</dialog>
-
-<!-- 2026-11-15: 插件栏 — 智能体自己生成的技能 + 分享/导入插件 -->
-<dialog id="pluginsDlg" style="width:min(92vw,560px)">
-  <h3 style="margin:0 0 6px">插件</h3>
-  <div class="hint">智能体自己生成的技能会自动出现在这里；也可以导入别人分享的插件。</div>
-  <div class="hint" style="opacity:.75">方法型插件：智能体可直接「按方法照做」；脚本型插件（带 lang: sh/python3/node）：需在设置里开启「完全访问」或单独授权后才能真实执行。</div>
-  <div id="pluginsList" class="hint" style="margin-top:8px;max-height:44vh;overflow:auto"></div>
-
-  <div style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px">
-    <div class="hint" style="margin-bottom:4px">新建插件（本机）</div>
-    <div class="row"><input id="plugName" placeholder="插件名" style="flex:1" autocomplete="off"><input id="plugDesc" placeholder="一句话描述（可选）" style="flex:2" autocomplete="off"></div>
-    <div class="row"><textarea id="plugBody" placeholder="插件内容（做法 / 提示词 / 脚本，≤4000 字）" rows="3" style="flex:1"></textarea></div>
-    <div class="row"><button class="primary" id="plugCreateBtn" type="button">创建插件</button></div>
-  </div>
-
-  <div style="margin-top:8px;border-top:1px solid var(--line);padding-top:8px">
-    <div class="hint" style="margin-bottom:4px">导入别人分享的插件</div>
-    <div class="row"><input id="plugBlob" placeholder="粘贴插件分享串" style="flex:1" autocomplete="off"><button class="mini" id="plugImportBtn" type="button">导入</button></div>
-  </div>
-
-  <div class="row" style="margin-top:12px"><button onclick="document.getElementById('pluginsDlg').close()">关闭</button></div>
 </dialog>
 
 <script>
@@ -3850,7 +3834,7 @@ function askText(title,value,hint){
   });
 }
 
-$('connBtn').onclick=()=>{document.getElementById('profileDlg').close();openConnDlg();};
+$('connBtn').onclick=()=>{document.getElementById('profileDlg').close();openSettings('conn');};
 function openAgentMenu(e,id){
   e.stopPropagation();
   menuAgentId=id;
@@ -4297,7 +4281,7 @@ $('agentSave').onclick=async()=>{
   }catch(e){alert(e.message);}
 };
 
-function openSettings(){
+function openSettings(focus){
   $('profileName').value=state.profile.name;
   $('profileAvatarFile').dataset.avatar=state.profile.avatar||'';
   renderAvatarChoices('avatarPresets',state.profile.did||'me',state.profile.avatar);
@@ -4307,6 +4291,19 @@ function openSettings(){
   // 2026-12-31 (登录折叠进设置): 未绑定手机号时自动展开登录折叠项, 已绑定保持收起
   const lf=$('loginFold');if(lf)lf.open=!(state.phone&&state.phone.bound);
   document.getElementById('profileDlg').showModal();
+  // C 口径并轨 (2027-01-02): 旧 #connDlg / #pluginsDlg 已并入设置中心，入口直达对应分组并按需加载
+  const tf=$('prefToolsFold');
+  if(tf&&tf.open){loadConnTools();loadConnMcp();loadConnPeers();}
+  if(focus==='conn'||focus==='plugins'){
+    const fold=$(focus==='conn'?'prefConnFold':'prefBrowserFold');
+    if(fold)fold.open=true;
+    const target=$(focus==='conn'?'prefToolsFold':'prefPluginList');
+    if(focus==='conn'){
+      if(target)target.open=true;
+      loadConnTools();loadConnMcp();loadConnPeers();
+    }else loadPluginsForPrefs();
+    if(target&&typeof target.scrollIntoView==='function')target.scrollIntoView({block:'nearest'});
+  }
 }
 // 左下角用户栏 = 账户设置 (昵称/头像 + 手机号绑定)。以前这里被 openPhoneDlg 覆盖过一次,
 // 结果"设置页"整个够不着 —— 手机号是设置里的一段, 不是另一颗替换掉它的页面。
@@ -4314,11 +4311,8 @@ $('account').onclick=openSettings;
 // 通知中心 (2026-12-31): 左下角铃铛 — 打开面板清零未读
 $('notifBtn').onclick=(e)=>{e.stopPropagation();notifUnread=0;renderNotifBtn();renderNotifList();$('notifDlg').showModal();};
 
-/* ── 连接与工具面板 (2026-12-31) — 内置工具 / MCP / 跨机连接, 真源在后端, 这里只看与配 ── */
-async function openConnDlg(){
-  $('connDlg').showModal();
-  loadConnTools();loadConnMcp();loadConnPeers();
-}
+/* ── 连接与工具面板 (2026-12-31; 2027-01-02 C 口径并轨进设置中心 #prefToolsFold) ── */
+async function openConnDlg(){ openSettings('conn'); }
 const EFF_LABEL={read:'📖 只读',write:'✍ 写入',shell:'⌨ 命令行',network:'🌐 网络',payment:'💰 支付',scratch:'🧪 临时脚本'};
 async function loadConnTools(){
   const box=$('connTools');
@@ -6696,30 +6690,10 @@ $('walletRestoreBtn')?.addEventListener('click',walletRestore);
 $('walletPushBtn')?.addEventListener('click',walletPush);
 $('tokImportBtn')?.addEventListener('click',importToken);
 
-// ── 2026-11-15: 插件栏（内置技能注册表：智能体生成的 + 分享/导入的）──
-async function openPlugins(){
-  const d=$('pluginsDlg'); if(!d)return;
-  if(typeof d.showModal==='function'){ if(!d.open)d.showModal(); } else { d.open=true; }
-  await loadPlugins();
-}
+// ── 2026-11-15: 插件栏（2027-01-02 C 口径并轨进设置中心 #prefBrowserFold）──
+async function openPlugins(){ openSettings('plugins'); }
 async function loadPlugins(){
-  const box=$('pluginsList'); if(!box)return;
-  box.innerHTML='读取中…';
-  try{
-    const r=await api('/api/plugins');
-    const ps=r.plugins||[];
-    if(!ps.length){ box.innerHTML='<div style="opacity:.7">还没有插件。智能体生成技能后会自动出现在这里，或从下方导入。</div>'; return; }
-    box.innerHTML=ps.map(p=>{
-      const origin=p.origin==='learned'?'生成':'内置';
-      return '<div style="padding:6px 0;border-bottom:1px solid var(--line)">'
-        +'<div style="display:flex;justify-content:space-between;gap:8px"><b>'+escapeHTML(p.name)+'</b>'
-        +'<span style="opacity:.7">'+origin+' · '+escapeHTML(String(p.description||'').slice(0,40))+'</span></div>'
-        +'<div class="row" style="gap:6px;margin-top:4px"><button class="mini" data-share="'+escapeHTML(p.name)+'" type="button">分享</button><button class="mini" data-rm="'+escapeHTML(p.name)+'" type="button">删除</button></div>'
-        +'</div>';
-    }).join('');
-    box.querySelectorAll('[data-share]').forEach(b=>b.onclick=()=>sharePlugin(b.dataset.share));
-    box.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>removePlugin(b.dataset.rm));
-  }catch(e){ box.innerHTML='读取失败：'+escapeHTML(e.message); }
+  if(typeof loadPluginsForPrefs==='function')await loadPluginsForPrefs();
 }
 async function createPlugin(){
   const name=($('plugName')?.value||'').trim(), description=($('plugDesc')?.value||'').trim(), body=($('plugBody')?.value||'').trim();
@@ -6754,7 +6728,7 @@ async function removePlugin(name){
     toast('已删除'); await loadPlugins();
   }catch(e){ toast('删除失败：'+e.message); }
 }
-$('railPluginsBtn')?.addEventListener('click',openPlugins);
+$('railPluginsBtn')?.addEventListener('click',()=>openPlugins());
 $('plugCreateBtn')?.addEventListener('click',createPlugin);
 $('plugImportBtn')?.addEventListener('click',importPlugin);
 
@@ -7406,12 +7380,20 @@ async function loadPluginsForPrefs(){
   try{
     const r=await api('/api/plugins');const box=document.getElementById('prefPluginList');if(!box)return;
     const ps=r.plugins||[];
-    box.innerHTML=ps.length?ps.map(p=>`<div class="pref-shortcut-row"><span>${escapeHTML(p.name)}</span><input type="checkbox" data-plugin="${escapeHTML(p.name)}" ${p.enabled===false?'':'checked'} /></div>`).join(''):'<div class="hint">暂无插件</div>';
+    box.innerHTML=ps.length?ps.map(p=>`<div class="pref-shortcut-row" data-plugin-row="${escapeHTML(p.name)}">
+      <span>${escapeHTML(p.name)} <small style="color:var(--muted)">${p.origin==='learned'?'生成':'内置'}</small></span>
+      <span style="flex:none"><input type="checkbox" data-plugin="${escapeHTML(p.name)}" ${p.enabled===false?'':'checked'} title="启用/停用" /> <button class="mini" data-share="${escapeHTML(p.name)}" type="button">分享</button> <button class="mini" data-rm="${escapeHTML(p.name)}" type="button">删除</button></span>
+    </div>`).join(''):'<div class="hint">暂无插件</div>';
     box.querySelectorAll('[data-plugin]').forEach(cb=>cb.onchange=()=>prefApi('/api/plugins/enable',{name:cb.dataset.plugin,enabled:cb.checked}));
+    box.querySelectorAll('[data-share]').forEach(b=>b.onclick=()=>sharePlugin(b.dataset.share));
+    box.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>removePlugin(b.dataset.rm));
   }catch(_){}
 }
 function bindPrefGroups(){
   const g=id=>document.getElementById(id);
+  if(g('prefToolsFold'))g('prefToolsFold').addEventListener('toggle',()=>{
+    if(g('prefToolsFold').open){loadConnTools();loadConnMcp();loadConnPeers();}
+  });
   if(g('prefGroups'))g('prefGroups').addEventListener('change',e=>{
     const id=e.target.id;
     if(!id.startsWith('pref'))return;
