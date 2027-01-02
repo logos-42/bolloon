@@ -13,6 +13,14 @@
 <input id="profileName" hidden><input id="profileAvatarFile" hidden><div id="avatarPresets" hidden></div>
 <div id="settingsModelLabel" hidden></div><div id="settingsUpdateStatus" hidden></div><details id="loginFold" hidden></details>
 <dialog id="profileDlg"><div id="profileDlgBody"></div></dialog>
+<dialog id="uiPromptDlg" style="width:min(440px,92vw)">
+  <div id="uiPromptMsg" style="white-space:pre-line;font-size:13px;line-height:1.5;margin:0 0 10px"></div>
+  <input id="uiPromptInput" style="width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font-size:13px" autocomplete="off" />
+  <div class="row" style="margin-top:12px;justify-content:flex-end;gap:8px">
+    <button class="mini" id="uiPromptCancel">取消</button>
+    <button class="primary" id="uiPromptOk">确定</button>
+  </div>
+</dialog>
 <div class="pref-groups" id="prefGroups">
     <details class="pref-group" id="prefSystemFold">
       <summary>🔔 系统与通知</summary>
@@ -501,6 +509,36 @@ window.uiConfirm=async function(msg){
   const r=await sysDialog(String(msg),{kind:'warning',buttons:'ok_cancel'});
   return r?!!r.confirmed:window.confirm(String(msg));
 };
+// ↓ C 口径并轨：prompt 走真·原生输入框对话框（从 index.html 原样抽取）
+window.uiPrompt=function(message,defaultValue){
+  return new Promise(resolve=>{
+    const dlg=document.getElementById('uiPromptDlg');
+    if(!dlg){ resolve(window.prompt(message,defaultValue)); return; }
+    const msg=document.getElementById('uiPromptMsg');
+    const inp=document.getElementById('uiPromptInput');
+    msg.textContent=String(message==null?'':message);
+    inp.value=defaultValue==null?'':String(defaultValue);
+    let done=false;
+    const finish=v=>{
+      if(done)return; done=true;
+      dlg.removeEventListener('cancel',onCancel);
+      inp.removeEventListener('keydown',onKey);
+      document.getElementById('uiPromptOk').removeEventListener('click',onOk);
+      document.getElementById('uiPromptCancel').removeEventListener('click',onCancel);
+      if(dlg.open)dlg.close();
+      resolve(v);
+    };
+    const onOk=()=>finish(inp.value);
+    const onCancel=()=>finish(null);
+    const onKey=e=>{ if(e.key==='Enter'){e.preventDefault();finish(inp.value);} else if(e.key==='Escape'){e.preventDefault();finish(null);} };
+    dlg.addEventListener('cancel',e=>{e.preventDefault();finish(null);});
+    inp.addEventListener('keydown',onKey);
+    document.getElementById('uiPromptOk').addEventListener('click',onOk);
+    document.getElementById('uiPromptCancel').addEventListener('click',onCancel);
+    if(typeof dlg.showModal==='function'&&!dlg.open)dlg.showModal(); else dlg.open=true;
+    setTimeout(()=>{inp.focus();inp.select();},30);
+  });
+};
 async function loadPluginsForPrefs(){
   try{
     const r=await api('/api/plugins');const box=document.getElementById('prefPluginList');if(!box)return;
@@ -658,7 +696,29 @@ const DEFAULT_PREFS={
   window.alert('回落提示');
   assert('D4 无 Tauri 时 alert 回落原生', window.__nativeAlertLog.includes('回落提示')&&tauriCalls.length===0);
   window.__TAURI__=tKeep;
-  assert('D5 prompt 保留原生（不假并轨）', typeof window.prompt==='function'&&!window.prompt.toString().includes('sys_dialog'));
+  // E 口径并轨：prompt 走真·原生输入框对话框
+  assert('E1 uiPrompt 对话框 DOM 与实现就位', typeof window.uiPrompt==='function'&&document.getElementById('uiPromptDlg')&&document.getElementById('uiPromptInput'));
+  const p1=(async()=>{ const pr=uiPrompt('输入模型名','my-model');
+    await new Promise(r=>setTimeout(r,80));
+    assert('E2 对话框打开且回填默认值', document.getElementById('uiPromptDlg').open&&document.getElementById('uiPromptInput').value==='my-model'&&document.getElementById('uiPromptMsg').textContent==='输入模型名');
+    document.getElementById('uiPromptInput').value='changed-model';
+    document.getElementById('uiPromptOk').click(); return pr; })();
+  assert('E3 确定返回输入值', (await p1)==='changed-model'&&!document.getElementById('uiPromptDlg').open);
+  const p2=(async()=>{ const pr=uiPrompt('口令：');
+    await new Promise(r=>setTimeout(r,80));
+    document.getElementById('uiPromptCancel').click(); return pr; })();
+  assert('E4 取消返回 null（prompt 语义）', (await p2)===null&&!document.getElementById('uiPromptDlg').open);
+  const p3=(async()=>{ const pr=uiPrompt('空值直接确定');
+    await new Promise(r=>setTimeout(r,80));
+    document.getElementById('uiPromptInput').value='';
+    document.getElementById('uiPromptInput').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+    return pr; })();
+  assert('E5 Enter 确认返回空串（!\'\' 可拦截）', (await p3)===''&&!document.getElementById('uiPromptDlg').open);
+  const p4=(async()=>{ const pr=uiPrompt('Esc 取消','x');
+    await new Promise(r=>setTimeout(r,80));
+    document.getElementById('uiPromptInput').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+    return pr; })();
+  assert('E6 Esc 取消返回 null', (await p4)===null&&!document.getElementById('uiPromptDlg').open);
   document.getElementById('results').textContent=results.join('\n')+'\nTOTAL '+results.length+' PASS '+results.filter(x=>x.startsWith('PASS')).length;
 })().catch(e=>{document.getElementById('results').textContent='THROW: '+(e&&e.stack||e);});
 </script></body></html>

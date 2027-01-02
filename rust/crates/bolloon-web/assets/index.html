@@ -1705,6 +1705,16 @@
 </dialog>
 <div id="desktopPopup" class="desktop-popup" hidden></div>
 
+<!-- C 口径并轨 (2027-01-03): 真·原生输入框 — tauri-plugin-dialog 无文本输入弹窗，自建页内对话框（Web 与 Tauri 壳同一 webview，样式与 App 一致） -->
+<dialog id="uiPromptDlg" style="width:min(440px,92vw)">
+  <div id="uiPromptMsg" style="white-space:pre-line;font-size:13px;line-height:1.5;margin:0 0 10px"></div>
+  <input id="uiPromptInput" style="width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font-size:13px" autocomplete="off" />
+  <div class="row" style="margin-top:12px;justify-content:flex-end;gap:8px">
+    <button class="mini" id="uiPromptCancel">取消</button>
+    <button class="primary" id="uiPromptOk">确定</button>
+  </div>
+</dialog>
+
 <!-- 看板 (2026-12-31): 智能体/会话/运行状态/感知/调度 一屏总览 -->
 <dialog id="dashDlg" style="min-width:520px">
   <h3 style="margin:0 0 6px" data-i18n="dashboard">看板</h3>
@@ -3517,10 +3527,10 @@ async function shareModelCard(name){
   else toast('分享失败: '+((r&&(r.error||'未知'))||'未知'));
 }
 async function registerCustomModel(){
-  const name=prompt('模型名（自己训练的小模型，只用字母数字 - _）',''); if(!name)return;
-  const path=prompt('GGUF 文件或模型目录（可留空，仅登记）','');
-  const base=prompt('本机推理端点 OpenAi 兼容 base_url（留空 = 只登记、不接进模型通路）','http://127.0.0.1:8080/v1');
-  const model=prompt('推理服务里的模型名（留空用模型名）','');
+  const name=await uiPrompt('模型名（自己训练的小模型，只用字母数字 - _）',''); if(!name)return;
+  const path=await uiPrompt('GGUF 文件或模型目录（可留空，仅登记）','');
+  const base=await uiPrompt('本机推理端点 OpenAi 兼容 base_url（留空 = 只登记、不接进模型通路）','http://127.0.0.1:8080/v1');
+  const model=await uiPrompt('推理服务里的模型名（留空用模型名）','');
   const body={name,path:path||'',base_url:base||'',model:model||''};
   const r=await api('/api/models/custom',{method:'POST',body:JSON.stringify(body)}).catch(e=>({error:e.message}));
   if(r&&r.ok===true){toast(r.wired?('已接进模型通路：'+(r.provider||name)):'已登记（要给本机推理端点才可调用）');openModelPool();}
@@ -3561,11 +3571,11 @@ async function buyContributionService(){
   const list=(contributionBalance&&contributionBalance.services)||[];
   if(!list.length){toast('读不到增值服务目录');return;}
   const msg='可用贡献积分 '+contribFmt()+' 分\n\n'+list.map((x,i)=>(i+1)+'. '+x.name+' — '+x.price+' 分').join('\n')+'\n\n输入序号：';
-  const pick=prompt(msg);
+  const pick=await uiPrompt(msg);
   const i=Number(pick)-1;
   if(!Number.isInteger(i)||i<0||i>=list.length){if(pick!==null)toast('序号不对');return;}
   const svc=list[i];
-  const ref=prompt('关联 id（卡片 id / 贡献记录 id；proof_export 与 boost 必填，可留空）','')||'';
+  const ref=(await uiPrompt('关联 id（卡片 id / 贡献记录 id；proof_export 与 boost 必填，可留空）',''))||'';
   const r=await api('/api/contribution/spend',{method:'POST',body:JSON.stringify({service:svc.id,ref_id:ref})}).catch(e=>({error:e.message}));
   if(!r||r.ok!==true){toast('购买失败: '+((r&&(r.error||'未知'))||'未知'));return;}
   toast('已购买「'+svc.name+'」· 花费 '+r.price+' 分 · 余额 '+r.balance);
@@ -6643,11 +6653,11 @@ async function refreshWalletSec(){
   }catch(_){}
 }
 async function walletSetup(){
-  const p=prompt('设置钱包口令（至少 8 位；忘记无法恢复，务必记牢）：'); if(!p)return;
+  const p=await uiPrompt('设置钱包口令（至少 8 位；忘记无法恢复，务必记牢）：'); if(!p)return;
   try{ const r=await api('/api/wallet/setup',{method:'POST',body:JSON.stringify({passphrase:p})}); if(!r.ok){toast(r.error||'设置失败');return;} toast('钱包已加密并解锁'); await loadWallet(); }catch(e){toast('设置失败：'+e.message);}
 }
 async function walletUnlock(){
-  const p=prompt('输入钱包口令：'); if(!p)return;
+  const p=await uiPrompt('输入钱包口令：'); if(!p)return;
   try{ const r=await api('/api/wallet/unlock',{method:'POST',body:JSON.stringify({passphrase:p})}); if(!r.ok){toast(r.error||'解锁失败');return;} toast('已解锁'); await loadWallet(); }catch(e){toast('解锁失败：'+e.message);}
 }
 async function walletLock(){
@@ -6661,14 +6671,14 @@ async function walletBackup(){
   }catch(e){toast('导出失败：'+e.message);}
 }
 async function walletRestore(){
-  const blob=prompt('粘贴备份串：'); if(!blob)return;
-  const p=prompt('输入该钱包口令：'); if(!p)return;
+  const blob=await uiPrompt('粘贴备份串：'); if(!blob)return;
+  const p=await uiPrompt('输入该钱包口令：'); if(!p)return;
   let ow=false;
   try{ const s=await api('/api/wallet/status'); if(s.exists) ow=await uiConfirm('本机已有钱包，是否覆盖为备份里的钱包？'); }catch(_){}
   try{ const r=await api('/api/wallet/restore',{method:'POST',body:JSON.stringify({blob,passphrase:p,overwrite:ow})}); if(!r.ok){toast(r.error||'恢复失败');return;} toast('已恢复并解锁 '+String(r.address||'').slice(0,10)+'…'); await loadWallet(); }catch(e){toast('恢复失败：'+e.message);}
 }
 async function walletPush(){
-  const peer=prompt('推送到设备地址（如 http://192.168.1.20:8787）：'); if(!peer)return;
+  const peer=await uiPrompt('推送到设备地址（如 http://192.168.1.20:8787）：'); if(!peer)return;
   try{ const r=await api('/api/wallet/push',{method:'POST',body:JSON.stringify({peer_base:peer})}); if(!r.ok){toast(r.error||'推送失败');return;} toast('已把加密备份推送到对端'); }catch(e){toast('推送失败：'+e.message);}
 }
 async function importToken(){
@@ -6717,7 +6727,7 @@ async function sharePlugin(name){
     const r=await api('/api/plugins/share?name='+encodeURIComponent(name));
     if(!r.ok){ toast(r.error||'分享失败'); return; }
     try{ await navigator.clipboard.writeText(r.blob); toast('分享串已复制'); }
-    catch(_){ prompt('分享串（复制给好友）：', r.blob); }
+    catch(_){ await uiPrompt('分享串（复制给好友）：', r.blob); }
   }catch(e){ toast('分享失败：'+e.message); }
 }
 async function removePlugin(name){
@@ -6781,7 +6791,7 @@ async function confirmToken(){
   }catch(e){ if(hint)hint.textContent='部署失败：'+e.message; }
 }
 async function verifyByCode(){
-  const code=prompt('输入邀请码（运营提供；未配置邀请码则请用手机/邮箱归属证明）');
+  const code=await uiPrompt('输入邀请码（运营提供；未配置邀请码则请用手机/邮箱归属证明）');
   if(!code)return;
   try{
     const r=await api('/api/verify/personhood',{method:'POST',body:JSON.stringify({code})});
@@ -7241,8 +7251,7 @@ async function tauriBridge(cmd,args){
   return null;
 }
 /* ── C 口径并轨 (2027-01-02): alert / confirm 统一走 Tauri 原生弹窗桥，Web 回落浏览器原生 ──
-   prompt 无原生文本输入弹窗（tauri-plugin-dialog 不提供），保留浏览器原生，不假并轨。
-   挂到 window：主脚本 30 处 alert / 3 处 confirm 调用点运行时经全局查找命中。 */
+   alert 挂到 window：主脚本 30 处 alert 调用点运行时经全局查找命中。 */
 window.sysDialog=async function(message,opt){
   const o=opt||{};
   const r=await tauriBridge('sys_dialog',{title:o.title||'Bolloon',message:String(message),kind:o.kind||'info',buttons:o.buttons||'ok'});
@@ -7256,6 +7265,38 @@ window.alert=(m)=>{
 window.uiConfirm=async function(msg){
   const r=await sysDialog(String(msg),{kind:'warning',buttons:'ok_cancel'});
   return r?!!r.confirmed:window.confirm(String(msg));
+};
+/* ── C 口径并轨 (2027-01-03): prompt 并轨真·原生输入框 ──
+   tauri-plugin-dialog 不提供文本输入弹窗，自建页内 <dialog>（Web 与 Tauri 壳同一 webview，样式与 App 一致）。
+   语义与 window.prompt 对齐：确定 → 输入值（可为 ''）；取消 / Esc → null。挂 window 供主脚本 13 处调用点全局查找。 */
+window.uiPrompt=function(message,defaultValue){
+  return new Promise(resolve=>{
+    const dlg=document.getElementById('uiPromptDlg');
+    if(!dlg){ resolve(window.prompt(message,defaultValue)); return; }
+    const msg=document.getElementById('uiPromptMsg');
+    const inp=document.getElementById('uiPromptInput');
+    msg.textContent=String(message==null?'':message);
+    inp.value=defaultValue==null?'':String(defaultValue);
+    let done=false;
+    const finish=v=>{
+      if(done)return; done=true;
+      dlg.removeEventListener('cancel',onCancel);
+      inp.removeEventListener('keydown',onKey);
+      document.getElementById('uiPromptOk').removeEventListener('click',onOk);
+      document.getElementById('uiPromptCancel').removeEventListener('click',onCancel);
+      if(dlg.open)dlg.close();
+      resolve(v);
+    };
+    const onOk=()=>finish(inp.value);
+    const onCancel=()=>finish(null);
+    const onKey=e=>{ if(e.key==='Enter'){e.preventDefault();finish(inp.value);} else if(e.key==='Escape'){e.preventDefault();finish(null);} };
+    dlg.addEventListener('cancel',e=>{e.preventDefault();finish(null);});
+    inp.addEventListener('keydown',onKey);
+    document.getElementById('uiPromptOk').addEventListener('click',onOk);
+    document.getElementById('uiPromptCancel').addEventListener('click',onCancel);
+    if(typeof dlg.showModal==='function'&&!dlg.open)dlg.showModal(); else dlg.open=true;
+    setTimeout(()=>{inp.focus();inp.select();},30);
+  });
 };
 function playWebAudioSound(name){
   try{
