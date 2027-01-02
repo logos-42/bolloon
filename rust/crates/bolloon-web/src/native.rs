@@ -96,6 +96,24 @@ pub struct UiSession {
     #[serde(default)]
     pub pinned: bool,
     pub created_at_ms: u64,
+    /// 所属项目 (2027-01-02): "" = 未归属项目, 兼容旧 state.json
+    #[serde(default)]
+    pub project_id: String,
+    /// 父会话 (2027-01-02): "" = 顶层会话; 子会话在侧栏缩进归属父会话
+    #[serde(default)]
+    pub parent_id: String,
+}
+
+/// 工作区目录项目 (2027-01-02): 选一个真实存在的本地目录作为项目,
+/// 该项目下新建的会话带 project_id, 智能体以该目录为 workspace 根。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub pinned: bool,
+    pub created_at_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -427,6 +445,11 @@ pub struct NativeState {
     pub active_agent_id: String,
     #[serde(default)]
     pub active_session_id: String,
+    /// 工作区目录项目列表 + 当前选中的项目 (2027-01-02; "" = 全部项目)
+    #[serde(default)]
+    pub projects: Vec<Project>,
+    #[serde(default)]
+    pub active_project_id: String,
     /// room 运行态 (group_id → running)
     pub room_running: std::collections::HashMap<String, bool>,
     /// 已关闭的群组 (从商议面板移除; OrbitDB 数据保留, 可重新加入)
@@ -673,6 +696,8 @@ pub async fn bootstrap_native(State(st): State<AppState>) -> Json<serde_json::Va
             messages: vec![],
             pinned: false,
             created_at_ms: now_ms(),
+            project_id: String::new(),
+            parent_id: String::new(),
         });
     }
     // 回显用户最近的选择 (不存在/已删除 ⇒ 才退回第一个 — 以前无条件 first, 每次 focus 都跳回)
@@ -694,6 +719,9 @@ pub async fn bootstrap_native(State(st): State<AppState>) -> Json<serde_json::Va
     };
     fs.active_agent_id = active_agent.clone();
     fs.active_session_id = active_session.clone();
+    if !fs.projects.iter().any(|p| p.id == fs.active_project_id) {
+        fs.active_project_id.clear();
+    }
     let update = native_update_info(&st);
     let payload = serde_json::json!({
         "state": {
@@ -701,6 +729,8 @@ pub async fn bootstrap_native(State(st): State<AppState>) -> Json<serde_json::Va
             // 置顶(固定)的智能体: 前端按它排序 + 菜单显示「取消置顶」
             "agent_pin": fs.agent_pin,
             "sessions": fs.sessions,
+            "projects": fs.projects,
+            "active_project_id": fs.active_project_id,
             "profile": fs.profile,
             "settings": fs.settings,
             "active_agent_id": active_agent,
@@ -1089,6 +1119,8 @@ pub async fn create_agent(
         messages: vec![],
         pinned: false,
         created_at_ms: now_ms(),
+        project_id: String::new(),
+        parent_id: String::new(),
     };
     fs.agents.push(agent.clone());
     fs.sessions.push(session.clone());
@@ -1159,6 +1191,148 @@ pub async fn set_active(
     Json(out)
 }
 
+/// 展开 `~` 并规范化为绝对路径; 目录必须真实存在 (不造幽灵项目)
+fn normalize_project_path(raw: &str) -> Result<std::path::PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("项目目录不能为空".into());
+    }
+    let expanded = if trimmed == "~" {
+        bolloon_agent::home::BolloonHome::resolve().root().to_path_buf()
+    } else if let Some(rest) = trimmed.strip_prefix("~/") {
+        bolloon_agent::home::BolloonHome::resolve().root().join(rest)
+    } else {
+        std::path::PathBuf::from(trimmed)
+    };
+    let abs = if expanded.is_absolute() {
+        expanded
+    } else {
+        std::env::current_dir()
+            .unwrap_or_default()
+            .join(expanded)
+    };
+    let canon = abs.canonicalize().map_err(|e| format!("目录不存在或不可访问: {} ({e})", abs.display()))?;
+    if !canon.is_dir() {
+        return Err(format!("不是目录: {}", canon.display()));
+    }
+    Ok(canon)
+}
+
+fn next_project_id(projects: &[Project]) -> String {
+    let next = projects
+        .iter()
+        .filter_map(|p| p.id.strip_prefix("proj-").and_then(|s| s.parse::<u64>().ok()))
+        .max()
+        .unwrap_or(0)
+        + 1;
+    format!("proj-{next:04}")
+}
+
+/// GET /api/projects → { projects, active_project_id }
+pub async fn list_projects(State(st): State<AppState>) -> Json<serde_json::Value> {
+    let fs = st.forge.lock().await;
+    Json(serde_json::json!({
+        "projects": fs.projects,
+        "active_project_id": fs.active_project_id,
+    }))
+}
+
+/// POST /api/projects { path, name? } — 注册工作区目录并选中它 (同路径幂等复用)
+pub async fn add_project(
+    State(st): State<AppState>,
+    Json(req): Json<serde_json::Value>,
+) -> Json<serde_json::Value> {
+    let raw = req["path"].as_str().unwrap_or_default();
+    let path = match normalize_project_path(raw) {
+        Ok(p) => p,
+        Err(e) => return Json(serde_json::json!({ "error": e })),
+    };
+    let path_str = path.to_string_lossy().into_owned();
+    let mut fs = st.forge.lock().await;
+    if let Some(existing) = fs.projects.iter().find(|p| p.path == path_str).cloned() {
+        fs.active_project_id = existing.id.clone();
+        fs.save(&data_dir());
+        return Json(serde_json::json!({
+            "project": existing,
+            "active_project_id": fs.active_project_id,
+            "existed": true,
+            "projects": fs.projects,
+        }));
+    }
+    let name = req["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            path.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| path_str.clone());
+    let p = Project {
+        id: next_project_id(&fs.projects),
+        name,
+        path: path_str,
+        pinned: false,
+        created_at_ms: now_ms(),
+    };
+    fs.projects.push(p.clone());
+    fs.active_project_id = p.id.clone();
+    fs.save(&data_dir());
+    Json(serde_json::json!({
+        "project": p,
+        "active_project_id": fs.active_project_id,
+        "existed": false,
+        "projects": fs.projects,
+    }))
+}
+
+/// POST /api/projects/select { id } — id 为空字符串 = 全部项目
+pub async fn select_project(
+    State(st): State<AppState>,
+    Json(req): Json<serde_json::Value>,
+) -> Json<serde_json::Value> {
+    let id = req["id"].as_str().unwrap_or("").trim().to_string();
+    let mut fs = st.forge.lock().await;
+    if !id.is_empty() && !fs.projects.iter().any(|p| p.id == id) {
+        return Json(serde_json::json!({ "error": "项目不存在" }));
+    }
+    fs.active_project_id = id.clone();
+    fs.save(&data_dir());
+    Json(serde_json::json!({
+        "active_project_id": id,
+        "projects": fs.projects,
+    }))
+}
+
+/// POST /api/projects/delete { id } — 只撤登记, 不删磁盘文件与已产生的会话
+pub async fn delete_project(
+    State(st): State<AppState>,
+    Json(req): Json<serde_json::Value>,
+) -> Json<serde_json::Value> {
+    let id = req["id"].as_str().unwrap_or_default();
+    let mut fs = st.forge.lock().await;
+    let before = fs.projects.len();
+    fs.projects.retain(|p| p.id != id);
+    if fs.projects.len() == before {
+        return Json(serde_json::json!({ "error": "项目不存在" }));
+    }
+    for s in fs.sessions.iter_mut() {
+        if s.project_id == id {
+            s.project_id.clear();
+        }
+    }
+    if fs.active_project_id == id {
+        fs.active_project_id.clear();
+    }
+    fs.save(&data_dir());
+    Json(serde_json::json!({
+        "active_project_id": fs.active_project_id,
+        "projects": fs.projects,
+    }))
+}
+
 /// POST /api/sessions (新会话)
 pub async fn create_session(
     State(st): State<AppState>,
@@ -1166,6 +1340,18 @@ pub async fn create_session(
 ) -> Json<serde_json::Value> {
     let mut fs = st.forge.lock().await;
     let agent_id = req["agent_id"].as_str().unwrap_or_default().to_string();
+    let explicit_project = req["project_id"].as_str().unwrap_or_default().trim();
+    let project_id = if explicit_project.is_empty() {
+        fs.active_project_id.clone()
+    } else if fs.projects.iter().any(|p| p.id == explicit_project) {
+        explicit_project.to_string()
+    } else {
+        return Json(serde_json::json!({ "error": "项目不存在" }));
+    };
+    let parent_id = req["parent_id"].as_str().unwrap_or_default().trim().to_string();
+    if !parent_id.is_empty() && !fs.sessions.iter().any(|s| s.id == parent_id) {
+        return Json(serde_json::json!({ "error": "父会话不存在" }));
+    }
     fs.next_session += 1;
     let s = UiSession {
         id: format!("sess-{:04}", fs.next_session),
@@ -1174,12 +1360,60 @@ pub async fn create_session(
         messages: vec![],
         pinned: false,
         created_at_ms: now_ms(),
+        project_id,
+        parent_id,
     };
     fs.sessions.push(s.clone());
     // 新建的会话就是当前会话 (否则下一次 bootstrap 又回到老会话)
     fs.active_session_id = s.id.clone();
     if !agent_id.is_empty() {
         fs.active_agent_id = agent_id;
+    }
+    fs.save(&data_dir());
+    Json(serde_json::to_value(s).unwrap())
+}
+
+/// POST /api/sessions/sub { parent_id, message_index?, inherit_messages? }
+/// 在指定会话下新建子会话：默认空白对话 + chat_history 注入父会话只读上下文;
+/// 传 message_index 则同时把父会话截止该条的消息复制进子会话 (从某条消息分叉)。
+pub async fn create_sub_session(
+    State(st): State<AppState>,
+    Json(req): Json<serde_json::Value>,
+) -> Json<serde_json::Value> {
+    let mut fs = st.forge.lock().await;
+    let parent_id = req["parent_id"].as_str().unwrap_or_default().trim();
+    let Some(parent) = fs.sessions.iter().find(|s| s.id == parent_id).cloned() else {
+        return Json(serde_json::json!({ "error": "父会话不存在" }));
+    };
+    fs.next_session += 1;
+    let messages = match req.get("message_index").and_then(|v| v.as_u64()) {
+        Some(idx) => parent
+            .messages
+            .iter()
+            .take(idx as usize + 1)
+            .cloned()
+            .collect(),
+        None => vec![],
+    };
+    let base_title = if parent.title.len() > 36 {
+        parent.title.chars().take(36).collect::<String>()
+    } else {
+        parent.title.clone()
+    };
+    let s = UiSession {
+        id: format!("sess-{:04}", fs.next_session),
+        agent_id: parent.agent_id.clone(),
+        title: format!("{} · 子会话", if base_title.is_empty() { "新对话" } else { &base_title }),
+        messages,
+        pinned: false,
+        created_at_ms: now_ms(),
+        project_id: parent.project_id.clone(),
+        parent_id: parent.id.clone(),
+    };
+    fs.sessions.push(s.clone());
+    fs.active_session_id = s.id.clone();
+    if !parent.agent_id.is_empty() {
+        fs.active_agent_id = parent.agent_id.clone();
     }
     fs.save(&data_dir());
     Json(serde_json::to_value(s).unwrap())
@@ -1202,6 +1436,9 @@ pub async fn branch_session(
     ns.title = format!("{} (分支)", src.title);
     ns.messages = src.messages.iter().take(idx + 1).cloned().collect();
     ns.pinned = false;
+    ns.project_id = src.project_id.clone();
+    // 从父会话的消息分支 ⇒ 成为它的子会话, 层级关系可在侧栏追溯
+    ns.parent_id = src.id.clone();
     fs.sessions.push(ns.clone());
     fs.save(&data_dir());
     Json(serde_json::to_value(ns).unwrap())
@@ -1214,6 +1451,20 @@ pub async fn update_session(
 ) -> Json<serde_json::Value> {
     let mut fs = st.forge.lock().await;
     let id = req["id"].as_str().unwrap_or_default().to_string();
+    // 先校验关联对象再拿可变借用 (避免与 fs.projects/fs.sessions 不可变借用冲突)
+    if let Some(pid) = req["project_id"].as_str() {
+        if !pid.is_empty() && !fs.projects.iter().any(|p| p.id == pid) {
+            return Json(serde_json::json!({ "error": "项目不存在" }));
+        }
+    }
+    if let Some(parent) = req["parent_id"].as_str() {
+        if parent == id {
+            return Json(serde_json::json!({ "error": "不能把自己设为父会话" }));
+        }
+        if !parent.is_empty() && !fs.sessions.iter().any(|x| x.id == parent) {
+            return Json(serde_json::json!({ "error": "父会话不存在" }));
+        }
+    }
     let Some(s) = fs.sessions.iter_mut().find(|s| s.id == id) else {
         return Json(serde_json::json!({ "error": "会话不存在" }));
     };
@@ -1222,6 +1473,12 @@ pub async fn update_session(
     }
     if let Some(p) = req["pinned"].as_bool() {
         s.pinned = p;
+    }
+    if let Some(pid) = req["project_id"].as_str() {
+        s.project_id = pid.to_string();
+    }
+    if let Some(parent) = req["parent_id"].as_str() {
+        s.parent_id = parent.to_string();
     }
     let s = s.clone();
     fs.save(&data_dir());
@@ -1235,17 +1492,24 @@ pub async fn delete_session(
 ) -> Json<serde_json::Value> {
     let mut fs = st.forge.lock().await;
     let id = req["id"].as_str().unwrap_or_default().to_string();
-    let agent_of_deleted = fs
+    let (agent_of_deleted, parent_of_deleted) = fs
         .sessions
         .iter()
         .find(|s| s.id == id)
-        .map(|s| s.agent_id.clone());
+        .map(|s| (s.agent_id.clone(), s.parent_id.clone()))
+        .unwrap_or_default();
+    // 父会话被删 ⇒ 子会话上挂到祖父 (没有祖父则成为顶层), 不留悬空 parent_id
+    for s in fs.sessions.iter_mut() {
+        if s.parent_id == id {
+            s.parent_id = parent_of_deleted.clone();
+        }
+    }
     fs.sessions.retain(|s| s.id != id);
     // 删的是当前会话 ⇒ 优先落在"同一智能体的最近会话", 找不到才全局第一个 (不跨智能体乱跳)
     let active = if fs.active_session_id == id {
         fs.sessions
             .iter()
-            .filter(|s| Some(&s.agent_id) == agent_of_deleted.as_ref())
+            .filter(|s| s.agent_id == agent_of_deleted)
             .max_by_key(|s| s.created_at_ms)
             .or_else(|| fs.sessions.first())
             .map(|s| s.id.clone())
@@ -1555,20 +1819,44 @@ pub async fn ensure_agent_ownership(st: &AppState) -> usize {
     signed
 }
 
+/// 当前会话实际生效的项目 (会话自带 project_id 优先, 否则跟随全局选中的项目)
+async fn project_for_session(st: &AppState, session_id: &str) -> Option<Project> {
+    let fs = st.forge.lock().await;
+    let pid = fs
+        .sessions
+        .iter()
+        .find(|s| s.id == session_id)
+        .map(|s| s.project_id.clone())
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| fs.active_project_id.clone());
+    if pid.is_empty() {
+        None
+    } else {
+        fs.projects.iter().find(|p| p.id == pid).cloned()
+    }
+}
+
 pub async fn build_web_system(
     st: &AppState,
     query: &str,
     agent: Option<&AgentView>,
     extra: &str,
+    project: Option<&Project>,
 ) -> String {
     let home = bolloon_agent::home::BolloonHome::resolve();
     let agent_key = agent
         .map(|a| a.id.clone())
         .unwrap_or_else(|| "bolloon".to_string());
-    let project_root = agent
-        .map(|a| a.workspace.trim().to_string())
-        .filter(|w| !w.is_empty())
-        .map(std::path::PathBuf::from)
+    // 选中的项目目录优先于 agent.workspace, 其次才是 agent.workspace / 进程 cwd
+    let project_root = project
+        .map(|p| std::path::PathBuf::from(&p.path))
+        .filter(|p| !p.as_os_str().is_empty())
+        .or_else(|| {
+            agent
+                .map(|a| a.workspace.trim().to_string())
+                .filter(|w| !w.is_empty())
+                .map(std::path::PathBuf::from)
+        })
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     let docs = bolloon_agent::home::AgentDocs::freeze_with(&home, &agent_key, "web", &project_root)
         .or_else(|_| bolloon_agent::home::AgentDocs::freeze(&home, "bolloon"));
@@ -1704,8 +1992,15 @@ pub async fn build_web_system(
     // 只有自己时是空串, 不注入噪音。工具侧 `agents_roster` 可主动查询。
     let roster_block =
         bolloon_agent::roster::render_roster(home.root(), &agent_key);
+    let project_block = match project {
+        Some(p) => format!(
+            "\n\n## 当前项目（工作区）\n- 名称：{}\n- 目录：{}\n该目录是本会话的工作区根目录；在此目录内读写文件与运行命令按项目内路径对待。\n",
+            p.name, p.path
+        ),
+        None => String::new(),
+    };
     let sys = format!(
-        "{}{}{}{}{}{}{}{}{}{}{}{}",
+        "{}{}{}{}{}{}{}{}{}{}{}{}{}",
         private_identity_block(agent),
         // 说话风格: 抓重点/说人话 (leo) —— 紧贴身份块, 优先级高于默认身份描述
         STYLE_PROMPT,
@@ -1722,6 +2017,7 @@ pub async fn build_web_system(
         wallet_block,
         self_hint,
         extra,
+        project_block,
         crate::kernel_bus::prompt_block()
     );
     format!("{}{}", sys, click_context)
@@ -2426,7 +2722,7 @@ pub async fn reply_with_model(
     text: &str,
     agent: Option<&AgentView>,
 ) -> Result<String, String> {
-    let mut system_prompt = build_web_system(st, text, agent, "").await;
+    let mut system_prompt = build_web_system(st, text, agent, "", None).await;
     // 2026-10-30 (leo: 判断力和意图在世界/群组/智能体三种模式都会调用):
     // 同一份落盘权重直接进系统提示 —— 智能体私聊时也知道"主人现在最在意什么"。
     {
@@ -2734,7 +3030,9 @@ pub async fn reply_with_agent_cfg(
     cancel: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<String, String> {
     let session_id = opts.session_id.as_str();
-    let system_prompt = build_web_system(st, text, agent, &opts.extra_system).await;
+    let project = project_for_session(st, session_id).await;
+    let system_prompt =
+        build_web_system(st, text, agent, &opts.extra_system, project.as_ref()).await;
     // 组装历史 + 当前句：**按会话取**（不同会话/不同智能体可并行，历史不串味）
     let mut messages: Vec<ChatMessage> = if opts.history.is_empty() {
         chat_history(st, session_id, text).await
@@ -3865,10 +4163,72 @@ impl ChatRuns {
     }
 }
 
+/// 把父会话最近若干条压成只读 system 摘要 (2027-01-02 子会话);
+/// 子会话自身消息保持干净空白, 不复制历史也不把新消息写回父会话。
+fn parent_context_message(parent_messages: &[UiMessage]) -> Option<ChatMessage> {
+    if parent_messages.is_empty() {
+        return None;
+    }
+    const PARENT_BUDGET: usize = 3500;
+    let mut used = 0usize;
+    let mut lines = Vec::new();
+    for m in parent_messages.iter().rev() {
+        let chunk = m.text.chars().count();
+        if used + chunk > PARENT_BUDGET && !lines.is_empty() {
+            break;
+        }
+        used += chunk;
+        let who = if m.role == "assistant" { "助手" } else { "用户" };
+        lines.push(format!(
+            "{who}：{}",
+            m.text.chars().take(600).collect::<String>()
+        ));
+    }
+    lines.reverse();
+    Some(ChatMessage {
+        role: "system".into(),
+        content: format!(
+            "\n[父会话上下文 · 只读参考，不写入本子会话]\n{}\n[上下文结束]\n",
+            lines.join("\n")
+        ),
+        name: None,
+        tool_call_id: None,
+        tool_calls: None,
+        images: vec![],
+        reasoning_content: None,
+    })
+}
+
 /// 某个会话的历史（**按会话取**，不是全局一份）——
 /// 不同智能体的会话因此可以并行跑，历史不串味。
 async fn chat_history(st: &AppState, session_id: &str, text: &str) -> Vec<ChatMessage> {
     let mut out: Vec<ChatMessage> = Vec::new();
+    // 子会话上下文 (2027-01-02): 把父会话最近几条作为只读摘要注入
+    let parent_context: Option<Vec<UiMessage>> = if session_id.is_empty() {
+        None
+    } else {
+        let fs = st.forge.lock().await;
+        let parent_id = fs
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .and_then(|s| {
+                if s.parent_id.is_empty() {
+                    None
+                } else {
+                    Some(s.parent_id.clone())
+                }
+            });
+        parent_id.and_then(|pid| {
+            fs.sessions
+                .iter()
+                .find(|s| s.id == pid)
+                .map(|p| p.messages.iter().rev().take(6).rev().cloned().collect())
+        })
+    };
+    if let Some(msg) = parent_context.as_deref().and_then(parent_context_message) {
+        out.push(msg);
+    }
     let from_session: Vec<UiMessage> = if session_id.is_empty() {
         Vec::new()
     } else {
@@ -9686,7 +10046,7 @@ pub(crate) async fn agent_reach_out_core(
         }
     };
     // ① 本机模型生成要说的话 —— 不编造, 失败/空串都不发
-    let system = build_web_system(st, intent, Some(&agent), "").await;
+    let system = build_web_system(st, intent, Some(&agent), "", None).await;
     let ask = format!(
         "你要主动向另一台机器的好友智能体发起一次对话。请直接写出要发出去的第一句话（不超过 80 字），不要解释、不要加引号。意图：{intent}"
     );
@@ -12034,7 +12394,7 @@ pub async fn agents_public_chat(
         short_did(&from_did),
         turns.len(),
     );
-    let system = build_web_system(&st, &text, Some(&agent), &extra).await;
+    let system = build_web_system(&st, &text, Some(&agent), &extra, None).await;
     let econ = EconCtx {
         intent_id: String::new(),
         group_id: None,
@@ -12439,7 +12799,7 @@ async fn generate_cross_turn(
     agent: Option<&AgentView>,
     prompt: &str,
 ) -> Result<String, String> {
-    let system = build_web_system(st, prompt, agent, "").await;
+    let system = build_web_system(st, prompt, agent, "", None).await;
     let messages = vec![ChatMessage {
         role: "user".into(),
         content: prompt.to_string(),
@@ -13331,6 +13691,47 @@ pub async fn update_log() -> Json<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ui_msg(role: &str, text: &str) -> UiMessage {
+        UiMessage {
+            role: role.into(),
+            text: text.into(),
+            images: vec![],
+            time: String::new(),
+            streaming: false,
+            stages: vec![],
+        }
+    }
+
+    #[test]
+    fn project_path_normalization_and_id_monotonic() {
+        assert!(normalize_project_path("").is_err());
+        assert!(normalize_project_path("/definitely/not/exist/bolloon-xyz").is_err());
+        let home = normalize_project_path("~").unwrap();
+        assert!(home.is_dir());
+        let p = Project { id: "proj-0002".into(), name: "x".into(), path: home.to_string_lossy().into_owned(), pinned: false, created_at_ms: 0 };
+        assert_eq!(next_project_id(&[p.clone()]), "proj-0003");
+        assert_eq!(next_project_id(&[]), "proj-0001");
+    }
+
+    #[test]
+    fn parent_context_message_is_readonly_and_bounded() {
+        assert!(parent_context_message(&[]).is_none());
+        let msgs = vec![ui_msg("user", "第一个问题"), ui_msg("assistant", "第一个回答")];
+        let ctx = parent_context_message(&msgs).unwrap();
+        assert_eq!(ctx.role, "system");
+        assert!(ctx.content.contains("用户：第一个问题"));
+        assert!(ctx.content.contains("助手：第一个回答"));
+        assert!(ctx.content.contains("只读参考"));
+        assert!(ctx.content.find("第一个问题").unwrap() < ctx.content.find("第一个回答").unwrap());
+        // 超长预算: 至少保留最近一条, 不炸 prompt
+        let huge = (0..10)
+            .map(|i| ui_msg("user", &format!("{}-{}", i, "x".repeat(800))))
+            .collect::<Vec<_>>();
+        let c = parent_context_message(&huge).unwrap();
+        assert!(c.content.chars().count() <= 4200, "预算须封顶");
+        assert!(c.content.contains('9'));
+    }
 
     /// QUIC advertise: 返回值必须是合法 IP 或 None, 来源标签如实 (不设 env, 避免并行测试竞态)
     #[test]

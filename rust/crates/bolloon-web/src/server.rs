@@ -475,7 +475,12 @@ pub fn app(state: AppState) -> Router {
         // 用户当前选中哪个智能体/会话 (持久化; 修「切智能体跳回第一个」)
         .route("/api/active", post(crate::native::set_active))
         .route("/api/sessions/branch", post(crate::native::branch_session))
+        .route("/api/sessions/sub", post(crate::native::create_sub_session))
         .route("/api/sessions/update", post(crate::native::update_session))
+        // 工作区目录项目 (2027-01-02): 选择项目 / 增 / 删
+        .route("/api/projects", get(crate::native::list_projects).post(crate::native::add_project))
+        .route("/api/projects/select", post(crate::native::select_project))
+        .route("/api/projects/delete", post(crate::native::delete_project))
         // 图标: 以前**没有任何 /icons 路由** ⇒ `<img src="/icons/icon.png">` 一律 404,
         // 左上角 logo / 头像兜底图全都不显示。内嵌字节 (Tauri 壳只带二进制, 不能靠磁盘路径)。
         .route("/icons/{name}", get(icon_file))

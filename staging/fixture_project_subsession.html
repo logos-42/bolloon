@@ -1,0 +1,292 @@
+<!doctype html><html><head><meta charset="utf-8"><title>project+subsession fixture</title></head><body>
+<pre id="results"></pre>
+<script>
+const results=[];function assert(n,c){results.push((c?'PASS ':'FAIL ')+n);}
+window.onerror=(m)=>results.push('FAIL global error: '+m);
+// ── stubs ──
+const els={};function $(id){return els[id]||(els[id]={innerHTML:'',textContent:'',value:'',style:{},hidden:false,classList:{toggle(){},add(){},remove(){},contains(){return false}},onclick:null,onchange:null,options:[]});}
+let apiLog=[], apiReply={};
+async function api(path,opt){apiLog.push({path,opt});return typeof apiReply==='function'?apiReply(path,opt):apiReply;}
+let toasts=[];function toast(m){toasts.push(m);}
+function askText(){return Promise.resolve('/Users/apple/Downloads/bolloon');}
+function escapeHTML(s){return String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function iconChat(){return '<i>chat</i>';}
+function renderPeerActivity(){}
+function renderAll(){renderSidebar();renderHeader();}
+function renderChat(){}
+function renderModel(){}
+function renderRoomControls(){}
+function bindFolds(){}
+function cancelEdit(){}
+function avatarURL(){return '';}
+function renderUpdate(){}
+function pickSession(id){state.active_session_id=id;}
+function flushQueue(){}
+function renderSendState(){}
+function resumeRunning(){}
+function applySessionBindingLabel(){}
+const busySessions=new Set();
+let state={agents:[{id:'agent-001',name:'A',did:'did:a',avatar:''}],
+  projects:[],active_project_id:'',active_agent_id:'agent-001',active_session_id:'sess-0001',
+  sessions:[{id:'sess-0001',agent_id:'agent-001',title:'根会话',messages:[],pinned:false,created_at_ms:1000,project_id:'',parent_id:''}],
+  profile:{name:'u',did:'did:u'}};
+const awareness={agents:[]};
+function lastTsOfAgent(){return 0;}
+function avaHTML(){return '<a>';}
+function renderTopLive(){}
+
+let renderSessQuickCalls=0;
+
+// ── 从 index.html 原样抽取的真实函数 ──
+
+function renderHeader(){
+  const a=state.agents.find(x=>x.id===state.active_agent_id)||{};
+  $('agentName').textContent=a.name||'智能体';
+  $('agentDid').textContent=a.did||'';
+  // 表头头像 = 该智能体的确定性头像; 直接写 src 保住 .agent-head-ava 的 28px 尺寸
+  // (旧版用 outerHTML 换了整颗 <img> ⇒ class 丢了 ⇒ 头像是 96px 的大脸)
+  const hdr=$('agentHeaderAva');
+  hdr.src=avatarURL(a.id||'agent',a.avatar);
+  hdr.onclick=()=>editAgent(a.id);
+  // 2027-01-02: 子会话一键回父会话
+  const back=$('parentBackBtn');
+  if(back){
+    const cur=(state.sessions||[]).find(x=>x.id===state.active_session_id);
+    const pid=cur&&cur.parent_id;
+    back.classList.toggle('hidden',!pid||!(state.sessions||[]).some(x=>x.id===pid));
+    back.onclick=()=>{if(pid)pickSession(pid);};
+  }
+}
+
+
+function renderProjects(){
+  const sel=$('projectSelect');if(!sel)return;
+  const list=state.projects||[],active=state.active_project_id||'';
+  sel.innerHTML='<option value="">全部项目</option>'+list.map(p=>
+    `<option value="${escapeHTML(p.id)}"${p.id===active?' selected':''}>${escapeHTML(p.name)}</option>`).join('');
+  const del=$('projDelBtn');if(del)del.style.display=active?'':'none';
+}
+
+
+function visibleSessions(){
+  const pid=state.active_project_id||'';
+  return (state.sessions||[]).filter(s=>s.agent_id===state.active_agent_id&&(!pid||s.project_id===pid));
+}
+
+
+async function syncProjectSession(){
+  // 切项目后落到一个属于该项目且属于当前智能体的会话; 没有就新建一条(继承项目目录)
+  const pid=state.active_project_id||'';
+  let s=visibleSessions().sort((a,b)=>(b.created_at_ms||0)-(a.created_at_ms||0))[0];
+  if(!s){
+    s=await api('/api/sessions',{method:'POST',body:JSON.stringify({agent_id:state.active_agent_id,project_id:pid})});
+    state.sessions.push(s);
+  }
+  state.active_session_id=s.id;
+  api('/api/active',{method:'POST',body:JSON.stringify({agent_id:state.active_agent_id,session_id:s.id})}).catch(()=>{});
+  renderAll();
+}
+
+
+async function addProject(){
+  try{
+    const path=await askText('添加项目（工作区目录）','','输入已存在的绝对路径或 ~/path，例如 ~/Downloads/bolloon');
+    if(!path||!path.trim())return;
+    const r=await api('/api/projects',{method:'POST',body:JSON.stringify({path:path.trim()})});
+    if(r.error){toast(r.error);return;}
+    state.projects=r.projects||[];
+    state.active_project_id=r.active_project_id||'';
+    await syncProjectSession();
+    toast('已选择项目：'+((r.project&&r.project.name)||path.trim()));
+  }catch(e){toast('添加项目失败：'+(e&&e.message||e));}
+}
+
+
+async function selectProject(id){
+  try{
+    const r=await api('/api/projects/select',{method:'POST',body:JSON.stringify({id:id||''})});
+    if(r.error){toast(r.error);renderProjects();return;}
+    state.projects=r.projects||[];
+    state.active_project_id=r.active_project_id||'';
+    await syncProjectSession();
+  }catch(e){toast('切换项目失败：'+(e&&e.message||e));renderProjects();}
+}
+
+
+async function removeProject(){
+  const id=state.active_project_id;if(!id)return;
+  try{
+    const r=await api('/api/projects/delete',{method:'POST',body:JSON.stringify({id})});
+    if(r.error){toast(r.error);return;}
+    state.projects=r.projects||[];
+    state.active_project_id=r.active_project_id||'';
+    // 仅撤销项目登记, 不删磁盘目录与历史会话
+    renderSidebar();renderHeader();
+    toast('已移除项目登记（目录与会话保留）');
+  }catch(e){toast('移除项目失败：'+(e&&e.message||e));}
+}
+
+
+async function createSubSession(sid){
+  const parent=sid||state.active_session_id;
+  if(!parent){toast('先选中一个会话');return;}
+  try{
+    cancelEdit();
+    const s=await api('/api/sessions/sub',{method:'POST',body:JSON.stringify({parent_id:parent})});
+    if(s.error){toast(s.error);return;}
+    state.sessions.push(s);
+    state.active_session_id=s.id;
+    if(s.agent_id)state.active_agent_id=s.agent_id;
+    renderAll();
+    toast('已新建子会话（继承父会话只读上下文）');
+  }catch(e){toast('新建子会话失败：'+(e&&e.message||e));}
+}
+
+
+async function detachSubSession(sid){
+  try{
+    const u=await api('/api/sessions/update',{method:'POST',body:JSON.stringify({id:sid,parent_id:''})});
+    const s=state.sessions.find(x=>x.id===sid);if(s)Object.assign(s,u);
+    renderSidebar();renderHeader();toast('已脱离父会话');
+  }catch(e){toast(e.message);}
+}
+
+
+function renderSidebar(){
+  const pinnedIds=state.agent_pin||[];
+  // 同机同伴感知 (2026-12-31): /api/agents/awareness — 在场点 + 最近活动副标题
+  const awMap={};
+  (awareness.agents||[]).forEach(x=>{awMap[x.id]=x;});
+  // 2026-12-31 (侧栏拖拽): 显式拖过的顺序优先 (state.agentOrder), 未拖过的组内仍按最新在前
+  const orderIdx=id=>{const i=(state.agentOrder||[]).indexOf(id);return i<0?Number.MAX_SAFE_INTEGER:i;};
+  const agentsSorted=state.agents.slice().sort((a,b)=>{
+    const pa=pinnedIds.indexOf(a.id), pb=pinnedIds.indexOf(b.id);
+    const wa=pa<0?Number.MAX_SAFE_INTEGER:pa, wb=pb<0?Number.MAX_SAFE_INTEGER:pb;
+    if(wa!==wb)return wa-wb;                       // 置顶在前 (按置顶顺序)
+    const oa=orderIdx(a.id), ob=orderIdx(b.id);
+    if(oa!==ob)return oa-ob;                       // 拖拽显式顺序次之
+    return lastTsOfAgent(b.id)-lastTsOfAgent(a.id); // 组内: 最新的往前顶
+  });
+  $('agents').innerHTML=agentsSorted.map(a=>{
+    const info=awMap[a.id];
+    const dot=info?`<span class="presence${info.online?' on':''}" title="${info.online?'刚有活动':'空闲'}"></span>`:'';
+    // 2026-12-31: 最近活动副标题可点 → 跳到那条对话 (stopPropagation 防止触发整行 pickAgent);
+    // 没有来源会话 (旧记录/群轮次) 保持纯文本
+    const sub=(info&&info.last)
+      ?(info.last.session_id
+        ?`<span class="sub-jump" onclick="event.stopPropagation();jumpPeer('${escapeHTML(a.id)}','${escapeHTML(info.last.session_id)}')" title="跳到最近这条对话">${info.last.ago} · ${escapeHTML(String(info.last.summary||'').slice(0,30))}</span>`
+        :`${info.last.ago} · ${escapeHTML(String(info.last.summary||'').slice(0,30))}`)
+      :`${a.did.slice(0,20)}…`;
+    return `
+    <div class="item ${a.id===state.active_agent_id?'active':''}" data-agent-drag="${escapeHTML(a.id)}" draggable="true" onclick="pickAgent('${a.id}')">
+      <div class="ava" title="编辑名字和头像" onclick="event.stopPropagation();editAgent('${a.id}')">${avaHTML(a.avatar,a.id)}${dot}</div>
+      <div class="txt"><b>${escapeHTML(a.name)}</b><small>${sub}</small></div>
+      <button class="dots" title="智能体设置" onclick="openAgentMenu(event,'${a.id}')">⋯</button>
+    </div>`;}).join('');
+  const projId=state.active_project_id||'';
+  const projName=(id)=>{const p=(state.projects||[]).find(x=>x.id===id);return p?p.name:'';};
+  // 2027-01-02: 按当前项目过滤会话, 并按「父 → 其子」的树形顺序排 (置顶组内优先)
+  const sess=state.sessions.filter(s=>s.agent_id===state.active_agent_id&&(!projId||s.project_id===projId));
+  const byId=Object.fromEntries(sess.map(s=>[s.id,s]));
+  const childrenOf={};
+  sess.forEach(s=>{const p=byId[s.parent_id]?s.parent_id:'';(childrenOf[p]=childrenOf[p]||[]).push(s);});
+  Object.values(childrenOf).forEach(arr=>arr.sort((a,b)=>(b.created_at_ms||0)-(a.created_at_ms||0)));
+  const sorted=[];const seen=new Set();
+  const walk=(pid)=>{(childrenOf[pid]||[]).forEach(s=>{if(seen.has(s.id))return;seen.add(s.id);sorted.push(s);walk(s.id);});};
+  const roots=(childrenOf['']||[]).slice().sort((a,b)=>{
+    const pin=(b.pinned?1:0)-(a.pinned?1:0);
+    if(pin)return pin;
+    return (b.created_at_ms||0)-(a.created_at_ms||0);
+  });
+  roots.forEach(r=>{if(seen.has(r.id))return;seen.add(r.id);sorted.push(r);walk(r.id);});
+  sess.forEach(s=>{if(!seen.has(s.id)){seen.add(s.id);sorted.push(s);walk(s.id);}});
+  $('sessions').innerHTML=sorted.map(s=>{
+    const child=!!byId[s.parent_id];
+    const pTag=!projId&&s.project_id?`<span class="sess-proj-tag" title="项目：${escapeHTML(projName(s.project_id))}">${escapeHTML(projName(s.project_id))}</span>`:'';
+    return `
+    <div class="item ${s.id===state.active_session_id?'active':''}${child?' sess-child':''}" onclick="pickSession('${s.id}')">
+      <div class="ava">${iconChat()}</div>
+      <div class="txt"><b>${child?'<span class="sess-tree-tag">└</span>':''}${s.pinned?'<span class="pin">置顶</span>':''}${escapeHTML(s.title||'新对话')}${pTag}</b><small>${(s.messages||[]).length} 条${busySessions.has(s.id)?' · <span style="color:var(--glow)">运行中</span>':''}</small></div>
+      <button class="dots" title="会话设置" onclick="openSessionMenu(event,'${s.id}')">⋯</button>
+    </div>`;}).join('');
+  renderProjects();
+  renderPeerActivity();
+  $('accountName').textContent=state.profile.name;
+  $('accountDid').textContent=state.profile.did;
+  $('accountAva').innerHTML=avaHTML(state.profile.avatar,state.profile.did||'me');
+  if(state.phone&&state.phone.bound){$('accountDid').textContent=state.phone.phone+' · did:…'+String(state.profile.did).slice(-8);}
+  renderSessQuick();
+  renderTopLive();
+}
+
+
+function renderSessQuick(){
+  const btn=$('sessQuick');if(!btn||!state||!state.sessions)return;
+  const s=state.sessions.find(x=>x.id===state.active_session_id);
+  const label=$('sessQuickLabel');
+  const txt=s?(s.title||'新对话'):'—';
+  if(label&&label.textContent!==txt)label.textContent=txt;
+  const menu=$('sessQuickMenu');
+  if(!menu||menu.hidden)return;
+  const aid=state.active_agent_id,pid=state.active_project_id||'';
+  const list=state.sessions.filter(x=>(!aid||!x.agent_id||x.agent_id===aid)&&(!pid||x.project_id===pid))
+    .slice().sort((a,b)=>{
+      const pin=(b.pinned?1:0)-(a.pinned?1:0);
+      if(pin)return pin;
+      return (b.created_at_ms||0)-(a.created_at_ms||0);
+    }).slice(0,40);
+  menu.innerHTML=list.length?list.map(x=>{
+    const on=x.id===state.active_session_id;
+    const run=(typeof busySessions!=='undefined')&&busySessions&&busySessions.has(x.id);
+    return `<button class="qs-item${on?' on':''}" data-sid="${x.id}">`+
+      `<span class="qt">${x.pinned?'📌 ':''}${escapeHTML(x.title||'新对话')}</span>`+
+      `${run?'<span class="qrun">● 运行中</span>':''}`+
+      `<span class="qc">${(x.messages||[]).length} 条</span></button>`;
+  }).join(''):'<div class="qs-empty">当前智能体还没有会话</div>';
+}
+
+(async()=>{ try{
+  assert('renderProjects 空列表', (renderProjects(), $('projectSelect').innerHTML.includes('全部项目')));
+  assert('renderProjects 隐藏删除按钮', $('projDelBtn').style.display==='none');
+
+  const project={id:'proj-0001',name:'bolloon',path:'/Users/apple/Downloads/bolloon'};
+  apiReply=(path,opt)=>path==='/api/projects'?{projects:[project],active_project_id:project.id,project,existed:false}
+    :path==='/api/sessions'?{id:'sess-0002',agent_id:'agent-001',title:'新对话',messages:[],pinned:false,created_at_ms:1500,project_id:project.id,parent_id:''}:{};
+  await addProject();
+  assert('addProject 走 /api/projects', apiLog[0].path==='/api/projects'&&apiLog[0].opt.body.includes('/Users/apple/Downloads/bolloon'));
+  assert('addProject 切到项目会话', state.active_project_id==='proj-0001'&&state.sessions.length===2);
+  assert('新建会话带 project_id', JSON.parse(apiLog[1].opt.body).project_id==='proj-0001');
+  assert('renderProjects 显示选中项', $('projectSelect').innerHTML.includes('selected')&&$('projDelBtn').style.display==='');
+
+  const parent=state.sessions[1];
+  apiReply={id:'sess-0003',agent_id:'agent-001',title:'根会话 · 子会话',messages:[],pinned:false,created_at_ms:2000,project_id:'proj-0001',parent_id:parent.id};
+  apiLog=[];
+  await createSubSession(parent.id);
+  assert('createSubSession 走 /api/sessions/sub', apiLog[0].path==='/api/sessions/sub'&&JSON.parse(apiLog[0].opt.body).parent_id===parent.id);
+  assert('子会话成为当前', state.active_session_id==='sess-0003');
+  assert('renderHeader 显示返回父会话', $('parentBackBtn').classList.contains('hidden')===false);
+  renderSidebar();
+  assert('侧栏子会话缩进', $('sessions').innerHTML.includes('sess-child')&&$('sessions').innerHTML.includes('└'));
+  assert('侧栏过滤项目', !$('sessions').innerHTML.includes('sess-0001'));
+
+  apiReply={projects:state.projects,active_project_id:''};apiLog=[];
+  await selectProject('');
+  assert('selectProject 回全部项目', state.active_project_id===''&&apiLog[0].path==='/api/projects/select');
+  renderSidebar();
+  assert('全部项目显示所有会话', $('sessions').innerHTML.includes('sess-0001')&&$('sessions').innerHTML.includes('sess-child'));
+  assert('非项目会话显示项目标签', $('sessions').innerHTML.includes('sess-proj-tag'));
+
+  apiReply={id:'sess-0003',parent_id:''};apiLog=[];
+  await detachSubSession('sess-0003');
+  assert('detach 走 sessions/update', apiLog[0].path==='/api/sessions/update'&&JSON.parse(apiLog[0].opt.body).parent_id==='');
+  assert('detach 后子标记消失', !$('sessions').innerHTML.includes('sess-child'));
+
+  state.active_project_id=project.id;
+  apiReply={projects:[],active_project_id:''};apiLog=[];
+  await removeProject();
+  assert('removeProject 只撤登记', apiLog[0].path==='/api/projects/delete'&&state.projects.length===0);
+
+  }catch(err){results.push('FAIL exception: '+(err&&err.stack||err));}
+  document.getElementById('results').textContent=results.join('\n')+'\nTOTAL='+results.length+' PASS='+results.filter(x=>x.startsWith('PASS')).length;
+})();
+</script></body></html>

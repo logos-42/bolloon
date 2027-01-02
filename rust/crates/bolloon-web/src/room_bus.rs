@@ -893,7 +893,7 @@ async fn agent_turn(
         }
     };
     let _ = &proposals;
-    let system = crate::native::build_web_system(st, trigger, Some(agent), &extra).await;
+    let system = crate::native::build_web_system(st, trigger, Some(agent), &extra, None).await;
     let messages = vec![ChatMessage {
         role: "user".into(),
         content: trigger.to_string(),
