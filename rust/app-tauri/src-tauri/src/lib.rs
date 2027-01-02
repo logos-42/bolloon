@@ -18,6 +18,8 @@ use tauri::Emitter;
 use tauri::Manager;
 use tauri_plugin_updater::UpdaterExt;
 
+mod sys_bridge;
+
 /// 安装互斥: 同一应用只允许一条安装流 (重复点击/并发 invoke 不重复下载替换)
 static UPDATING: AtomicBool = AtomicBool::new(false);
 
@@ -57,6 +59,10 @@ pub fn run() {
     let builder = tauri::Builder::default().plugin(tauri_plugin_ios_webview_insets::init());
     builder
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // ⓪ 菜单: Tauri 缺省菜单是英文 (About Bolloon / Hide / Quit / File / Edit ...)。
             //    2026-10-30 (用户): 「bolloon 的左上角按钮打开也是英文的」⇒ 自己装一份中文菜单。
@@ -176,13 +182,21 @@ pub fn run() {
                 });
             }
 
+            // 2027-01-02: 从偏好单一真源注册全局快捷键（壳只做机制，不写业务）
+            sys_bridge::register_pref_shortcuts(app.handle());
+
             tracing::info!("bolloon tauri shell ready: http://127.0.0.1:{port}");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             check_update,
             update_install,
-            relaunch
+            relaunch,
+            sys_bridge::sys_notify,
+            sys_bridge::sys_sound,
+            sys_bridge::sys_dialog,
+            sys_bridge::sys_open_browser,
+            sys_bridge::sys_register_shortcuts
         ])
         .run(tauri::generate_context!())
         .expect("tauri 启动失败");

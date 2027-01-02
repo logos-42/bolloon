@@ -678,6 +678,18 @@
   label{display:block;font-size:12px;color:var(--muted);margin:10px 0 4px}
   input,select{width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:10px;color:var(--text);padding:8px}
   .settings-links{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+  /* 2027-01-02 统一设置中心 5 分组 */
+  .pref-groups{margin-top:10px;max-height:52vh;overflow:auto;padding-right:3px}
+  .pref-group{border:1px solid var(--line);border-radius:9px;margin-bottom:6px;padding:6px 10px;background:var(--panel2)}
+  .pref-group>summary{cursor:pointer;font-size:12.5px;font-weight:600;color:var(--text)}
+  .pref-body{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+  .pref-row{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;color:var(--text)}
+  .pref-row>span{flex:1}
+  .pref-shortcut-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px}
+  .pref-shortcut-row input{width:150px;font-family:ui-monospace,monospace}
+  .desktop-popup{position:fixed;right:18px;bottom:18px;z-index:9999;max-width:340px;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--panel);box-shadow:0 10px 30px rgba(0,0,0,.45);color:var(--text);font-size:12.5px}
+  .desktop-popup b{display:block;margin-bottom:4px;font-size:13px}
+  .desktop-popup button{float:right;margin-left:8px}
   .row{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
   .avatars{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
   .avatars{max-height:132px;overflow-y:auto}
@@ -1556,6 +1568,87 @@
     <button class="mini" data-th="ayu-mirage" style="border-left:3px solid #ffcc66">Ayu Mirage</button>
     <button class="mini" data-th="matrix" style="border-left:3px solid #00ff41">Matrix</button>
   </div>
+  <!-- 2027-01-02 (用户 5 组优化): 系统与通知 / 更新与网络 / 连接与内置 / 浏览器与数据 / 快捷键 -->
+  <div class="pref-groups" id="prefGroups">
+    <details class="pref-group" id="prefSystemFold">
+      <summary>🔔 系统与通知</summary>
+      <div class="pref-body">
+        <label class="pref-row"><span>系统提示音</span><input type="checkbox" id="prefSoundOn" /></label>
+        <label class="pref-row"><span>提示音色</span><select id="prefSoundName" class="mini"><option value="default">默认 (Glass)</option><option value="glass">Glass</option><option value="ping">Ping</option><option value="pop">Pop</option><option value="bell">Bell</option></select></label>
+        <label class="pref-row"><span>桌面通知</span><input type="checkbox" id="prefDeskNotify" /></label>
+        <label class="pref-row"><span>桌面弹窗</span><input type="checkbox" id="prefDeskPopup" /></label>
+        <label class="pref-row"><span>通知级别</span><select id="prefNotifyLevel" class="mini"><option value="all">全部</option><option value="important">重要与提及</option><option value="mention">仅提及</option></select></label>
+        <button class="mini" id="prefNotifyTest">测试提示音 / 通知 / 弹窗</button>
+        <div class="hint" id="prefNotifyResult"></div>
+      </div>
+    </details>
+    <details class="pref-group" id="prefUpdateFold">
+      <summary>⟳ 更新与网络</summary>
+      <div class="pref-body">
+        <label class="pref-row"><span>自动检查应用更新</span><input type="checkbox" id="prefAppAuto" /></label>
+        <label class="pref-row"><span>检查间隔（分钟）</span><input type="number" id="prefInterval" min="15" max="1440" class="mini" style="width:80px" /></label>
+        <label class="pref-row"><span>技能自动更新</span><input type="checkbox" id="prefSkillAuto" /></label>
+        <label class="pref-row"><span>技能更新源 URL</span><input type="text" id="prefSkillFeed" placeholder="https://…/skills.json" style="width:60%" /></label>
+        <label class="pref-row"><span>插件自动更新</span><input type="checkbox" id="prefPluginAuto" /></label>
+        <label class="pref-row"><span>插件更新源 URL</span><input type="text" id="prefPluginFeed" placeholder="https://…/plugins.json" style="width:60%" /></label>
+        <button class="mini" id="prefUpdatesCheckBtn">立即检查技能 / 插件</button>
+        <div class="hint" id="prefUpdatesResult"></div>
+        <label class="pref-row"><span>网络代理</span><select id="prefProxyMode" class="mini"><option value="direct">直连（绕过系统代理）</option><option value="system">跟随系统</option><option value="manual">手动代理</option></select></label>
+        <label class="pref-row"><span>手动代理地址</span><input type="text" id="prefProxyUrl" placeholder="http://127.0.0.1:7890" style="width:60%" /></label>
+        <button class="mini" id="prefProxyProbeBtn">探测当前代理 / 直连</button>
+        <div class="hint" id="prefProxyResult"></div>
+      </div>
+    </details>
+    <details class="pref-group" id="prefConnFold">
+      <summary>🔌 连接与内置设置</summary>
+      <div class="pref-body">
+        <label class="pref-row"><span>界面语言</span><select id="prefLang" class="mini"><option value="zh">中文</option><option value="en">English</option></select></label>
+        <label class="pref-row"><span>字体大小 <b id="prefFontVal">14px</b></span><input type="range" id="prefFontSize" min="11" max="22" step="1" /></label>
+        <label class="pref-row"><span>内置网页视图可打开</span><input type="checkbox" id="prefBuiltinView" /></label>
+        <div class="row" style="gap:6px;align-items:center">
+          <input id="prefOpenUrl" placeholder="https://…（内置网页打开）" style="flex:1" />
+          <button class="mini" id="prefOpenUrlBtn">外部打开</button>
+          <button class="mini" id="prefBuiltinOpenBtn">内置打开</button>
+        </div>
+        <div class="hint">远程连接（Bolloon 对端 / SSH / VNC / RDP；不存任何凭据）</div>
+        <div id="prefRemoteList" style="display:flex;flex-direction:column;gap:4px"></div>
+        <div class="row" style="gap:6px;align-items:center">
+          <input id="rcName" placeholder="名称" style="width:90px" />
+          <select id="rcKind" class="mini"><option value="bolloon">Bolloon</option><option value="ssh">SSH</option><option value="vnc">VNC</option><option value="rdp">RDP</option><option value="http">HTTP</option></select>
+          <input id="rcTarget" placeholder="地址 URL 或 user@host" style="flex:1" />
+          <button class="mini" id="rcAddBtn">添加</button>
+        </div>
+      </div>
+    </details>
+    <details class="pref-group" id="prefBrowserFold">
+      <summary>🌐 浏览器与数据</summary>
+      <div class="pref-body">
+        <label class="pref-row"><span>选择浏览器</span><select id="prefBrowserSel" class="mini"></select></label>
+        <label class="pref-row"><span>自定义浏览器路径</span><input type="text" id="prefBrowserPath" placeholder="/path/to/browser" style="width:60%" /></label>
+        <div class="hint">浏览器插件数据（严格只读盘点，不修改/不删除个人浏览器目录）</div>
+        <div id="prefExtList" style="max-height:110px;overflow:auto;font-size:11px"></div>
+        <div class="row" style="gap:6px"><button class="mini" id="prefExtScanBtn">只读盘点</button><button class="mini" id="prefExtBackupBtn">导出清单备份</button></div>
+        <div class="hint" id="prefExtResult"></div>
+        <div class="hint">Bolloon 自身插件（启用/停用真影响执行与自动更新）</div>
+        <div id="prefPluginList" style="max-height:110px;overflow:auto;font-size:11px"></div>
+        <div class="hint">电脑数据迁移与导出（排除私钥 / API key / 凭据）</div>
+        <div class="row" style="gap:6px"><button class="mini" id="prefDataExportBtn">生成导出包</button><button class="mini" id="prefDataExportsBtn">查看导出包</button></div>
+        <div class="row" style="gap:6px;align-items:center"><input id="prefImportPath" placeholder="导入 .tar.gz 路径" style="flex:1" /><button class="mini" id="prefDataImportBtn">导入</button></div>
+        <div class="row" style="gap:6px;align-items:center"><input id="prefMigrateDir" placeholder="迁移到已有目录（只写入导出包）" style="flex:1" /><button class="mini" id="prefDataMigrateBtn">迁移</button></div>
+        <div id="prefExportList" style="font-size:11px"></div>
+        <div class="hint" id="prefDataResult"></div>
+      </div>
+    </details>
+    <details class="pref-group" id="prefShortcutFold">
+      <summary>⌨ 快捷键</summary>
+      <div class="pref-body">
+        <div class="hint">带 Ctrl / Alt / Shift / Meta 修饰符；全局与系统级快捷键同步到桌面壳。冲突会拒绝保存。</div>
+        <div id="prefShortcutList" style="display:flex;flex-direction:column;gap:4px"></div>
+        <div class="row" style="gap:6px"><button class="mini" id="prefShortcutSave">保存快捷键</button><button class="mini" id="prefShortcutReset">恢复默认</button></div>
+        <div class="hint" id="prefShortcutResult"></div>
+      </div>
+    </details>
+  </div>
   <div class="hint" id="settingsUpdateStatus"></div>
   <div class="row"><button onclick="document.getElementById('profileDlg').close()">取消</button><button class="primary" id="profileSave">保存</button></div>
 </dialog>
@@ -1566,6 +1659,17 @@
   <div id="notifList" style="max-height:420px;overflow:auto;display:flex;flex-direction:column;gap:4px;min-width:300px"></div>
   <div class="row" style="margin-top:10px"><button onclick="document.getElementById('notifDlg').close()">关闭</button></div>
 </dialog>
+
+<!-- 内置网页视图 + 桌面弹窗（2027-01-02） -->
+<dialog id="webViewDlg" style="min-width:680px;width:88vw;height:76vh">
+  <div class="row" style="gap:8px;align-items:center;margin-bottom:8px">
+    <b id="webViewTitle" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">内置网页</b>
+    <button class="mini" id="webViewExternalBtn">外部浏览器打开</button>
+    <button class="mini" onclick="document.getElementById('webViewDlg').close()">关闭</button>
+  </div>
+  <iframe id="webViewFrame" style="width:100%;height:calc(100% - 40px);border:1px solid var(--line);border-radius:8px;background:#fff"></iframe>
+</dialog>
+<div id="desktopPopup" class="desktop-popup" hidden></div>
 
 <!-- 连接与工具 (2026-12-31, 用户: 智能体连接应用/工具) —
      内置工具清单 (真源 Harness builtin_tool_defs, 门禁口径原样展示) + MCP 服务器配置 (真源 mcp.json) + 跨机连接 -->
@@ -7046,6 +7150,344 @@ boot().finally(()=>{
   const _pickSession=pickSession;
   pickSession=function(id){ _pickSession(id); app.classList.add('mob-detail'); };
   if(typeof pickAgent==='function'){ const _pickAgent=pickAgent; pickAgent=function(id){ _pickAgent(id); app.classList.add('mob-detail'); }; }
+
+/* ═══════════════════════════════════════════════════════════════════
+   2027-01-02 统一设置中心（5 组）+ 全局快捷键 + 系统通知增强
+   单一真源 = /api/preferences；Tauri 壳只做原生桥，无 Tauri 时前端优雅降级
+   ═══════════════════════════════════════════════════════════════════ */
+let prefState=null;
+const SHORTCUT_LABELS={
+  settings:'打开设置',new_chat:'新建会话',send:'发送消息',voice:'按住说话',
+  notifications:'通知中心',dashboard:'看板',projects:'项目选择',search:'搜索'
+};
+function normalizeCombo(raw){
+  const parts=String(raw||'').split('+').map(s=>s.trim()).filter(Boolean);
+  if(!parts.length||parts.length>4)return null;
+  let c=false,a=false,s=false,m=false,keys=[];
+  for(const p of parts){
+    const k=p.toLowerCase();
+    if(k==='ctrl'||k==='control')c=true;
+    else if(k==='alt'||k==='option')a=true;
+    else if(k==='shift')s=true;
+    else if(k==='meta'||k==='cmd'||k==='command'||k==='super')m=true;
+    else keys.push(p);
+  }
+  if(keys.length!==1||!(c||a||s||m))return null;
+  const key=keys[0];
+  const named={enter:'Enter',escape:'Esc',esc:'Esc',space:'Space',tab:'Tab',backspace:'Backspace',delete:'Delete'};
+  const norm=named[key.toLowerCase()]||(key.length===1?key.toUpperCase():null);
+  if(!norm)return null;
+  return (c?'Ctrl+':'')+(a?'Alt+':'')+(s?'Shift+':'')+(m?'Meta+':'')+norm;
+}
+function comboOfEvent(e){
+  const named={Enter:'Enter',Escape:'Esc',Tab:'Tab',' ':'Space',Backspace:'Backspace',Delete:'Delete'};
+  const key=named[e.key]||(e.key&&e.key.length===1?e.key.toUpperCase():null);
+  if(!key)return null;
+  return (e.ctrlKey?'Ctrl+':'')+(e.altKey?'Alt+':'')+(e.shiftKey?'Shift+':'')+(e.metaKey?'Meta+':'')+key;
+}
+function isTypingTarget(el){
+  if(!el)return false;
+  const tag=(el.tagName||'').toUpperCase();
+  return tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||el.isContentEditable;
+}
+function dispatchShortcut(e,shortcuts,actionMap){
+  const combo=comboOfEvent(e);if(!combo)return null;
+  for(const [action,binding] of Object.entries(shortcuts||{})){
+    if(normalizeCombo(binding)!==combo)continue;
+    if(action==='send'&&!isTypingTarget(e.target))continue;
+    if(action!=='send'&&isTypingTarget(e.target)&&!combo.startsWith('Meta+')&&!combo.startsWith('Ctrl+'))continue;
+    if(actionMap&&typeof actionMap[action]==='function'){
+      if(e&&typeof e.preventDefault==='function')e.preventDefault();
+      if(e&&typeof e.stopPropagation==='function')e.stopPropagation();
+      actionMap[action]();
+    }
+    return action;
+  }
+  return null;
+}
+function applyUiPrefs(p){
+  if(!p||!p.connection)return;
+  const sz=Math.max(11,Math.min(22,Number(p.connection.font_size)||14));
+  document.documentElement.style.setProperty('--ui-font-size',sz+'px');
+  document.documentElement.style.zoom=String(Math.round((sz/14)*100)/100);
+  const lang=p.connection.language==='en'?'en':'zh';
+  if(typeof uiLang!=='undefined'&&uiLang!==lang){
+    uiLang=lang;
+    try{localStorage.setItem('bolloon.lang',lang);}catch(_){}
+    if(typeof applyI18n==='function')applyI18n();
+  }
+  const ls=document.getElementById('langSel');if(ls)ls.value=lang;
+}
+function renderRemoteConnections(items){
+  const box=document.getElementById('prefRemoteList');if(!box)return;
+  if(!items||!items.length){box.innerHTML='<div class="hint">还没有远程连接</div>';return;}
+  box.innerHTML=items.map(c=>`<div class="pref-shortcut-row" data-rc="${escapeHTML(c.id)}">
+    <span><b>${escapeHTML(c.name)}</b> <small style="color:var(--muted)">[${escapeHTML(c.kind)}] ${escapeHTML(c.target)}</small>
+    ${c.last_status?`<div class="hint">${escapeHTML(c.last_status)}</div>`:''}</span>
+    <span style="flex:none"><button class="mini" data-act="test">测试</button> <button class="mini" data-act="open">打开</button> <button class="mini" data-act="del">删</button></span>
+  </div>`).join('');
+  box.querySelectorAll('[data-rc]').forEach(row=>{
+    const id=row.dataset.rc;
+    row.querySelectorAll('button[data-act]').forEach(b=>b.onclick=()=>{
+      const act=b.dataset.act;
+      if(act==='del')prefApi('/api/remote/connections/remove',{id}).then(()=>loadRemoteConnections());
+      else prefApi('/api/remote/connections/'+act,{id}).then(r=>{
+        const el=document.getElementById('prefDataResult');
+        if(el)el.textContent=act==='test'?((r.ok?'可达 · ':'不可达 · ')+(r.message||r.error||'')):(r.command||r.detail||r.error||'');
+        if(act==='test')loadRemoteConnections();
+      });
+    });
+  });
+}
+function renderShortcutRows(map,actions){
+  const box=document.getElementById('prefShortcutList');if(!box)return;
+  const labels=SHORTCUT_LABELS;
+  box.innerHTML=(actions||Object.keys(labels)).map(a=>`<div class="pref-shortcut-row" data-act="${escapeHTML(a)}">
+    <span>${escapeHTML(labels[a]||a)} <small style="color:var(--muted)">${escapeHTML(a)}</small></span>
+    <input type="text" value="${escapeHTML((map&&map[a])||'')}" data-shortcut="${escapeHTML(a)}" />
+  </div>`).join('');
+}
+async function prefApi(path,body){
+  const opts=body===undefined?{}:{method:'POST',body:JSON.stringify(body)};
+  return await api(path,opts);
+}
+async function tauriBridge(cmd,args){
+  try{
+    const core=window.__TAURI__&&window.__TAURI__.core;
+    if(core&&typeof core.invoke==='function')return await core.invoke(cmd,args||{});
+  }catch(e){ return {ok:false,error:String(e)}; }
+  return null;
+}
+function playWebAudioSound(name){
+  try{
+    const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return false;
+    const ac=new AC(),o=ac.createOscillator(),g=ac.createGain();
+    o.frequency.value=({ping:660,pop:880,bell:523})[name]||440;
+    g.gain.setValueAtTime(0.18,ac.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001,ac.currentTime+0.18);
+    o.connect(g);g.connect(ac.destination);o.start();o.stop(ac.currentTime+0.19);
+    setTimeout(()=>{try{ac.close();}catch(_){}},400);
+    return true;
+  }catch(_){return false;}
+}
+function desktopPopupShow(title,body){
+  const el=document.getElementById('desktopPopup');if(!el)return;
+  el.innerHTML=`<button class="mini" onclick="this.parentElement.hidden=true">×</button><b>${escapeHTML(title)}</b>${escapeHTML(body||'')}`;
+  el.hidden=false;
+  clearTimeout(el._timer);
+  el._timer=setTimeout(()=>{el.hidden=true;},8000);
+}
+function prefNotifyEnhance(title,body,level){
+  const p=prefState&&prefState.system;if(!p)return;
+  const rank={info:0,important:1,mention:2};
+  const min=p.notify_level==='all'?0:(p.notify_level==='mention'?2:1);
+  if((rank[level||'important']??1)<min)return;
+  if(p.sound_enabled){
+    const snd=p.sound_name||'default';
+    tauriBridge('sys_sound',{name:snd}).then(r=>{if(!r||!r.ok)playWebAudioSound(snd);});
+  }
+  if(p.desktop_notify){
+    tauriBridge('sys_notify',{title,body:body||''}).then(r=>{
+      if(!r&&typeof Notification!=='undefined'&&Notification.permission==='granted'){
+        new Notification('Bolloon · '+title,{body:body||''});
+      }
+    });
+  }
+  if(p.desktop_popup)desktopPopupShow(title,body);
+}
+function renderPrefForm(p){
+  if(!p)return;
+  const g=id=>document.getElementById(id);
+  if(g('prefSoundOn'))g('prefSoundOn').checked=!!p.system.sound_enabled;
+  if(g('prefSoundName'))g('prefSoundName').value=p.system.sound_name;
+  if(g('prefDeskNotify'))g('prefDeskNotify').checked=!!p.system.desktop_notify;
+  if(g('prefDeskPopup'))g('prefDeskPopup').checked=!!p.system.desktop_popup;
+  if(g('prefNotifyLevel'))g('prefNotifyLevel').value=p.system.notify_level;
+  if(g('prefAppAuto'))g('prefAppAuto').checked=!!p.updates.app_auto_check;
+  if(g('prefInterval'))g('prefInterval').value=p.updates.check_interval_min;
+  if(g('prefSkillAuto'))g('prefSkillAuto').checked=!!p.updates.skill_auto_update;
+  if(g('prefSkillFeed'))g('prefSkillFeed').value=p.updates.skill_feed_url||'';
+  if(g('prefPluginAuto'))g('prefPluginAuto').checked=!!p.updates.plugin_auto_update;
+  if(g('prefPluginFeed'))g('prefPluginFeed').value=p.updates.plugin_feed_url||'';
+  if(g('prefProxyMode'))g('prefProxyMode').value=p.network.proxy_mode;
+  if(g('prefProxyUrl'))g('prefProxyUrl').value=p.network.proxy_url||'';
+  if(g('prefLang'))g('prefLang').value=p.connection.language;
+  if(g('prefFontSize')){g('prefFontSize').value=p.connection.font_size;if(g('prefFontVal'))g('prefFontVal').textContent=p.connection.font_size+'px';}
+  if(g('prefBuiltinView'))g('prefBuiltinView').checked=!!p.connection.builtin_browser_view;
+  if(g('prefBrowserSel'))g('prefBrowserSel').value=p.browser.browser_id;
+  if(g('prefBrowserPath'))g('prefBrowserPath').value=p.browser.browser_path||'';
+  renderShortcutRows(p.shortcuts,SHORTCUT_ACTIONS);
+  applyUiPrefs(p);
+}
+function collectPrefPatch(){
+  const g=id=>document.getElementById(id);
+  return {
+    system:{
+      sound_enabled:g('prefSoundOn').checked,sound_name:g('prefSoundName').value,
+      desktop_notify:g('prefDeskNotify').checked,desktop_popup:g('prefDeskPopup').checked,
+      notify_level:g('prefNotifyLevel').value
+    },
+    updates:{
+      app_auto_check:g('prefAppAuto').checked,check_interval_min:Number(g('prefInterval').value),
+      skill_auto_update:g('prefSkillAuto').checked,skill_feed_url:g('prefSkillFeed').value.trim(),
+      plugin_auto_update:g('prefPluginAuto').checked,plugin_feed_url:g('prefPluginFeed').value.trim()
+    },
+    network:{proxy_mode:g('prefProxyMode').value,proxy_url:g('prefProxyUrl').value.trim()},
+    connection:{language:g('prefLang').value,font_size:Number(g('prefFontSize').value),builtin_browser_view:g('prefBuiltinView').checked},
+    browser:{browser_id:g('prefBrowserSel').value,browser_path:g('prefBrowserPath').value.trim()},
+    shortcuts:Object.fromEntries([...document.querySelectorAll('[data-shortcut]')].map(el=>[el.dataset.shortcut,el.value.trim()]))
+  };
+}
+async function savePrefs(){
+  const patch=collectPrefPatch();
+  const r=await prefApi('/api/preferences',patch);
+  if(!r.ok){if(typeof toast==='function')toast('保存失败：'+(r.error||''));return r;}
+  prefState=r.preferences;renderPrefForm(r.preferences);
+  tauriBridge('sys_register_shortcuts',{shortcuts:r.preferences.shortcuts});
+  if(typeof toast==='function')toast('设置已保存并生效');
+  return r;
+}
+async function loadPrefs(){
+  try{
+    const r=await api('/api/preferences');
+    if(r&&r.ok){prefState=r.preferences;SHORTCUT_ACTIONS=r.shortcut_actions||Object.keys(SHORTCUT_LABELS);renderPrefForm(r.preferences);}
+  }catch(_){}
+}
+async function loadRemoteConnections(){
+  try{const r=await api('/api/remote/connections');renderRemoteConnections(r.connections||[]);}catch(_){}
+}
+async function loadBrowsers(){
+  try{
+    const r=await api('/api/browser/list');const sel=document.getElementById('prefBrowserSel');if(!sel)return;
+    sel.innerHTML=(r.browsers||[]).map(b=>`<option value="${escapeHTML(b.id)}" ${b.available?'':'disabled'}>${escapeHTML(b.label)}${b.available?'':'（未安装）'}</option>`).join('');
+    if(r.selected)sel.value=r.selected.browser_id;
+  }catch(_){}
+}
+async function loadPluginsForPrefs(){
+  try{
+    const r=await api('/api/plugins');const box=document.getElementById('prefPluginList');if(!box)return;
+    const ps=r.plugins||[];
+    box.innerHTML=ps.length?ps.map(p=>`<div class="pref-shortcut-row"><span>${escapeHTML(p.name)}</span><input type="checkbox" data-plugin="${escapeHTML(p.name)}" ${p.enabled===false?'':'checked'} /></div>`).join(''):'<div class="hint">暂无插件</div>';
+    box.querySelectorAll('[data-plugin]').forEach(cb=>cb.onchange=()=>prefApi('/api/plugins/enable',{name:cb.dataset.plugin,enabled:cb.checked}));
+  }catch(_){}
+}
+function bindPrefGroups(){
+  const g=id=>document.getElementById(id);
+  if(g('prefGroups'))g('prefGroups').addEventListener('change',e=>{
+    const id=e.target.id;
+    if(!id.startsWith('pref'))return;
+    if(id==='prefLang'){savePrefs();return;}
+    if(id==='prefFontSize'){
+      if(g('prefFontVal'))g('prefFontVal').textContent=e.target.value+'px';
+      applyUiPrefs({connection:{font_size:Number(e.target.value),language:(prefState&&prefState.connection.language)||'zh'}});
+      savePrefs();return;
+    }
+  });
+  if(g('prefNotifyTest'))g('prefNotifyTest').onclick=async()=>{
+    await savePrefs();
+    const r=await prefApi('/api/system/notify/test',{mode:'all'});
+    const el=g('prefNotifyResult');if(el)el.textContent=`提示音：${r.sound||'—'} · 通知：${r.notification||'—'} · 弹窗：${r.popup?'已弹出':'未开启'}`;
+    prefNotifyEnhance('Bolloon 通知测试','系统与通知链路已连通','info');
+  };
+  if(g('prefUpdatesCheckBtn'))g('prefUpdatesCheckBtn').onclick=async()=>{
+    await savePrefs();
+    const r=await prefApi('/api/updates/check',{kind:'all'});
+    const el=g('prefUpdatesResult');if(el)el.textContent=(r.results||[]).map(x=>`${x.kind}: ${x.source==='none'?'未配置远端源':`新增 ${x.added}/更新 ${x.updated}/跳过本地 ${x.skipped_local}`}${x.error?' · '+x.error:''}`).join(' | ');
+  };
+  if(g('prefProxyProbeBtn'))g('prefProxyProbeBtn').onclick=async()=>{
+    await savePrefs();
+    const r=await prefApi('/api/network/proxy/probe',{});
+    const el=g('prefProxyResult');if(el)el.textContent=r.ok?`连通 ${r.ms}ms · 经 ${r.via||'直连'}`:`失败：${r.error||''}`;
+  };
+  if(g('rcAddBtn'))g('rcAddBtn').onclick=async()=>{
+    const r=await prefApi('/api/remote/connections',{name:g('rcName').value.trim(),kind:g('rcKind').value,target:g('rcTarget').value.trim()});
+    if(!r.ok){if(typeof toast==='function')toast(r.error||'添加失败');return;}
+    g('rcName').value='';g('rcTarget').value='';loadRemoteConnections();
+  };
+  if(g('prefOpenUrlBtn'))g('prefOpenUrlBtn').onclick=async()=>{
+    const url=g('prefOpenUrl').value.trim();if(!url)return;
+    const r=await prefApi('/api/browser/open',{url});
+    if(!r.ok&&typeof toast==='function')toast(r.error||'打开失败');
+  };
+  if(g('prefBuiltinOpenBtn'))g('prefBuiltinOpenBtn').onclick=()=>{
+    const url=g('prefOpenUrl').value.trim();if(!url)return;
+    if(!(prefState&&prefState.connection.builtin_browser_view)){if(typeof toast==='function')toast('内置网页视图未开启');return;}
+    const d=g('webViewDlg'),f=g('webViewFrame');
+    if(d&&f){f.src=url;g('webViewTitle').textContent=url;d.showModal();}
+  };
+  if(g('webViewExternalBtn'))g('webViewExternalBtn').onclick=()=>{
+    const u=g('webViewFrame')?.src;if(u)prefApi('/api/browser/open',{url:u});
+  };
+  if(g('prefExtScanBtn'))g('prefExtScanBtn').onclick=async()=>{
+    const r=await api('/api/browser/extensions');const box=g('prefExtList');
+    if(box)box.innerHTML=(r.items||[]).length?(r.items||[]).map(x=>`<div>${escapeHTML(x.browser)} · <b>${escapeHTML(x.name)}</b> ${escapeHTML(x.version)}</div>`).join(''):'<div class="hint">未发现可盘点扩展</div>';
+    if(g('prefExtResult'))g('prefExtResult').textContent=`只读盘点 ${(r.items||[]).length} 项 · ${r.note||''}`;
+  };
+  if(g('prefExtBackupBtn'))g('prefExtBackupBtn').onclick=async()=>{
+    const r=await prefApi('/api/browser/extensions/backup',{});
+    if(g('prefExtResult'))g('prefExtResult').textContent=r.ok?`清单已备份：${r.file}（${r.count} 项，未复制扩展本体）`:(r.error||'');
+  };
+  if(g('prefDataExportBtn'))g('prefDataExportBtn').onclick=async()=>{
+    const r=await prefApi('/api/data/export',{});
+    if(g('prefDataResult'))g('prefDataResult').textContent=r.ok?`已导出 ${r.files} 个文件 (${r.bytes} B) · ${r.file} · 已排除 ${(r.excluded||[]).join(', ')}`:(r.error||'');
+  };
+  if(g('prefDataExportsBtn'))g('prefDataExportsBtn').onclick=async()=>{
+    const r=await api('/api/data/exports');const box=g('prefExportList');
+    if(box)box.innerHTML=(r.exports||[]).map(x=>`<div><a href="/api/data/download?name=${encodeURIComponent(x.name)}">${escapeHTML(x.name)}</a> <small style="color:var(--muted)">${x.bytes} B</small></div>`).join('')||'<div class="hint">暂无导出包</div>';
+  };
+  if(g('prefDataImportBtn'))g('prefDataImportBtn').onclick=async()=>{
+    const path=g('prefImportPath').value.trim();if(!path)return;
+    const r=await prefApi('/api/data/import',{path});
+    if(g('prefDataResult'))g('prefDataResult').textContent=r.ok?`恢复 ${r.restored_count} 项 · 跳过 ${(r.skipped||[]).length} 项`:(r.error||'');
+  };
+  if(g('prefDataMigrateBtn'))g('prefDataMigrateBtn').onclick=async()=>{
+    const target_dir=g('prefMigrateDir').value.trim();if(!target_dir)return;
+    const r=await prefApi('/api/data/migrate',{target_dir});
+    if(g('prefDataResult'))g('prefDataResult').textContent=r.ok?`已写入 ${r.path}（未删除目标既有文件）`:(r.error||'');
+  };
+  if(g('prefShortcutSave'))g('prefShortcutSave').onclick=()=>savePrefs();
+  if(g('prefShortcutReset'))g('prefShortcutReset').onclick=async()=>{
+    const r=await prefApi('/api/preferences',{reset:true});
+    if(r.ok){prefState=r.preferences;renderPrefForm(r.preferences);tauriBridge('sys_register_shortcuts',{shortcuts:r.preferences.shortcuts});}
+  };
+}
+function bindGlobalShortcuts(){
+  document.addEventListener('keydown',e=>{
+    if(!prefState||!prefState.shortcuts)return;
+    const actions={
+      settings:()=>{if(typeof openSettings==='function')openSettings();},
+      new_chat:()=>{const b=document.getElementById('newChatBtn')||document.getElementById('addSessBtn');if(b)b.click();},
+      send:()=>{const b=document.getElementById('sendBtn');if(b)b.click();},
+      voice:()=>{const b=document.getElementById('voiceHoldBtn');if(b)b.click();},
+      notifications:()=>{const b=document.getElementById('notifBtn');if(b)b.click();},
+      dashboard:()=>{if(typeof openDashboard==='function')openDashboard();},
+      projects:()=>{const b=document.getElementById('projectAddBtn');if(b)b.click();},
+      search:()=>{const b=document.getElementById('searchBtn');if(b)b.click();}
+    };
+    dispatchShortcut(e,prefState.shortcuts,actions);
+  });
+  if(window.__TAURI__&&window.__TAURI__.core&&window.__TAURI__.core.listen){
+    window.__TAURI__.core.listen('shortcut',ev=>{
+      const a=ev&&ev.payload&&ev.payload.action;
+      if(a==='settings'&&typeof openSettings==='function')openSettings();
+      else if(a==='notifications'){const b=document.getElementById('notifBtn');if(b)b.click();}
+      else if(a==='dashboard'&&typeof openDashboard==='function')openDashboard();
+    });
+  }
+}
+const _origPushNotif=typeof pushNotif==='function'?pushNotif:null;
+if(_origPushNotif){
+  pushNotif=function(icon,title,body,data,level){
+    _origPushNotif(icon,title,body,data);
+    prefNotifyEnhance(title,body,level||'important');
+  };
+}
+bindPrefGroups();
+bindGlobalShortcuts();
+loadPrefs();
+loadRemoteConnections();
+loadBrowsers();
+loadPluginsForPrefs();
 })();
 </script>
 <script>

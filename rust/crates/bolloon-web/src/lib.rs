@@ -9,8 +9,12 @@
 
 pub mod agent_wallet;
 pub mod archive;
+/// 技能/插件自动更新（来源水位保护本地技能）
+pub mod auto_update;
 pub mod asr;
 pub mod avatar;
+/// 浏览器与数据：选择浏览器 / 扩展只读盘点 / 数据迁移导出
+pub mod browser_data;
 /// AI 外呼 HTTP 面 (`/api/call/*`); 目前只有 Mock 服务商
 pub mod call_api;
 /// 真实 EVM 交易签名 + 广播（个人代币部署上链）
@@ -33,15 +37,21 @@ pub mod llm_fallback;
 pub mod local_model;
 /// 邮件能力 HTTP 面 (`/api/mail/*`); CLI 直连 crate, 不走这里
 pub mod mail_api;
+/// 网络代理 / 直连三模式统一出站
+pub mod net_proxy;
 pub mod identity_pair;
 pub mod native;
 pub mod pay;
+/// 统一偏好存储（5 组设置的单一真源）
+pub mod preferences;
 /// 个人代币发行（绑定 DID，未通过真人验证不许发币）
 pub mod personal_token;
 /// 插件栏（技能注册表的浏览 / 分享 / 导入）
 pub mod plugins;
 pub mod qr_login;
 pub mod reco;
+/// 多远程连接预设与真探测
+pub mod remote_connections;
 /// 边缘目录客户端 (bolloon.cn / Cloudflare Workers 兼容契约)
 pub mod rendezvous;
 pub mod room_bus;
@@ -49,6 +59,8 @@ pub mod router;
 pub mod server;
 pub mod sync_snapshot;
 pub mod specialize;
+/// 系统与通知：提示音 / 桌面通知 / 桌面弹窗
+pub mod system_notify;
 /// QUIC/DIAP 交流历史 (去中心化通道留痕)
 pub mod transport_history;
 pub mod tts;

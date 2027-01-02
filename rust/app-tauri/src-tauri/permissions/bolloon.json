@@ -2,11 +2,16 @@
   "set": [
     {
       "identifier": "bolloon-default",
-      "description": "Bolloon 自定义 Tauri 命令权限 (check_update / update_install / relaunch)",
+      "description": "Bolloon 自定义 Tauri 命令权限 (更新 + 系统与通知原生桥)",
       "permissions": [
         "allow-check-update",
         "allow-update-install",
-        "allow-relaunch"
+        "allow-relaunch",
+        "allow-sys-notify",
+        "allow-sys-sound",
+        "allow-sys-dialog",
+        "allow-sys-open-browser",
+        "allow-sys-register-shortcuts"
       ]
     }
   ],
@@ -25,6 +30,31 @@
       "identifier": "allow-relaunch",
       "description": "允许重启应用",
       "commands": { "allow": ["relaunch"] }
+    },
+    {
+      "identifier": "allow-sys-notify",
+      "description": "允许原生桌面通知",
+      "commands": { "allow": ["sys_notify"] }
+    },
+    {
+      "identifier": "allow-sys-sound",
+      "description": "允许系统提示音",
+      "commands": { "allow": ["sys_sound"] }
+    },
+    {
+      "identifier": "allow-sys-dialog",
+      "description": "允许原生桌面弹窗",
+      "commands": { "allow": ["sys_dialog"] }
+    },
+    {
+      "identifier": "allow-sys-open-browser",
+      "description": "允许用所选浏览器打开链接",
+      "commands": { "allow": ["sys_open_browser"] }
+    },
+    {
+      "identifier": "allow-sys-register-shortcuts",
+      "description": "允许注册全局快捷键",
+      "commands": { "allow": ["sys_register_shortcuts"] }
     }
   ]
 }

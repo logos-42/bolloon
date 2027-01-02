@@ -1,2 +1,10 @@
 [target.aarch64-linux-android]
 linker = "C:/tools/android-sdk/ndk/z_ndk_26.1.10909125/toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android24-clang.exe"
+
+# Tauri 是独立 workspace，主仓 rust/vendor 只 vendored 主 workspace 依赖（不含 tauri）。
+# 这里覆盖父目录的 vendored-sources，走 rsproxy 镜像，避免 "no matching package named tauri"。
+[source.crates-io]
+replace-with = "rsproxy-sparse"
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"

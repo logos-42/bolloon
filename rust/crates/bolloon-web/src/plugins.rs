@@ -53,8 +53,21 @@ struct PluginBlob {
     body: String,
 }
 
+/// 停用插件名单（不删本体，可随时恢复；plugin_tools::load_plugin 同步读它）
+fn disabled_path() -> std::path::PathBuf {
+    skills_path().parent().unwrap_or_else(|| std::path::Path::new(".")).join("plugins-disabled.json")
+}
+
+pub fn disabled_plugins() -> Vec<String> {
+    std::fs::read_to_string(disabled_path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .unwrap_or_default()
+}
+
 /// GET /api/plugins → 列出全部插件（= 运行时技能注册表条目）
 pub async fn list(State(st): State<AppState>) -> Json<serde_json::Value> {
+    let disabled = disabled_plugins();
     let ev = st.skills.lock().await;
     let items: Vec<serde_json::Value> = ev
         .registry
@@ -67,6 +80,7 @@ pub async fn list(State(st): State<AppState>) -> Json<serde_json::Value> {
                 "body": s.body,
                 "origin": s.origin,
                 "created_at_ms": s.created_at_ms,
+                "enabled": !disabled.contains(&s.name),
             })
         })
         .collect();
@@ -216,4 +230,30 @@ pub async fn remove(
         return err(&format!("落盘失败: {e}"));
     }
     Json(serde_json::json!({ "ok": true, "name": name, "removed": true }))
+}
+
+/// POST /api/plugins/enable { name, enabled } — 停用/启用（真影响 run_plugin 执行与自动更新）
+pub async fn set_enabled(
+    State(_st): State<AppState>,
+    Json(req): Json<serde_json::Value>,
+) -> Json<serde_json::Value> {
+    let name = req.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let enabled = req.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+    if name.is_empty() {
+        return err("缺少 name");
+    }
+    let mut disabled = disabled_plugins();
+    if enabled {
+        disabled.retain(|x| x != &name);
+    } else if !disabled.contains(&name) {
+        disabled.push(name.clone());
+    }
+    let p = disabled_path();
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    match std::fs::write(&p, serde_json::to_string_pretty(&disabled).unwrap()) {
+        Ok(()) => Json(serde_json::json!({ "ok": true, "name": name, "enabled": enabled })),
+        Err(e) => err(&format!("落盘失败: {e}")),
+    }
 }

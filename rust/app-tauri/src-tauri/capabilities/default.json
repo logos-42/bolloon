@@ -13,6 +13,10 @@
   "permissions": [
     "core:default",
     "updater:default",
+    "notification:default",
+    "global-shortcut:default",
+    "opener:default",
+    "dialog:default",
     "bolloon-default",
     "core:window:allow-start-dragging"
   ]

@@ -44,7 +44,17 @@ fn fail(msg: &str) -> ToolResult {
 
 /// 从 `~/.bolloon/rust/skills.json` 按名字取插件正文（与插件栏同一份真源）。
 fn load_plugin(name: &str) -> Option<(String, String, String)> {
-    let path = BolloonHome::resolve().root().join("skills.json");
+    let home = BolloonHome::resolve();
+    let root = home.root();
+    // 停用名单与插件栏同一目录；停用插件在执行链真拒绝（不删本体，可恢复）
+    if let Ok(raw) = std::fs::read_to_string(root.join("plugins-disabled.json")) {
+        if let Ok(list) = serde_json::from_str::<Vec<String>>(&raw) {
+            if list.iter().any(|x| x == name) {
+                return None;
+            }
+        }
+    }
+    let path = root.join("skills.json");
     let raw = std::fs::read_to_string(path).ok()?;
     let arr: Vec<serde_json::Value> = serde_json::from_str(&raw).ok()?;
     for v in arr {
