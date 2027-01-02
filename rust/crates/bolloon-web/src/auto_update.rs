@@ -256,27 +256,49 @@ pub async fn status(State(_st): State<AppState>) -> Json<serde_json::Value> {
 pub fn spawn(st: AppState) {
     tokio::spawn(async move {
         let mut last = Instant::now() - Duration::from_secs(3600);
+        let mut last_app_check = Instant::now() - Duration::from_secs(3600);
         loop {
             tokio::time::sleep(Duration::from_secs(TICK_SECS)).await;
             let p = preferences::load();
-            if !(p.updates.skill_auto_update || p.updates.plugin_auto_update) {
+            let want_skill = p.updates.skill_auto_update;
+            let want_plugin = p.updates.plugin_auto_update;
+            if !(p.updates.app_auto_check || want_skill || want_plugin) {
                 continue;
             }
-            if last.elapsed() < Duration::from_secs(p.updates.check_interval_min as u64 * 60) {
-                continue;
-            }
-            last = Instant::now();
+            let interval = Duration::from_secs(p.updates.check_interval_min as u64 * 60);
             let mut notes = Vec::new();
-            if p.updates.skill_auto_update && !p.updates.skill_feed_url.trim().is_empty() {
-                let r = check_kind(&st, "skills").await;
-                if r.added + r.updated > 0 {
-                    notes.push(format!("技能 +{} / 更新 {}", r.added, r.updated));
+
+            // A1: app_auto_check 接真——只检查并提醒，不自动替换运行中的 App
+            if p.updates.app_auto_check && last_app_check.elapsed() >= interval {
+                last_app_check = Instant::now();
+                let st_app = st.clone();
+                let fut = tokio::task::spawn_blocking(move || {
+                    crate::native::native_update_info(&st_app)
+                });
+                if let Ok(Ok(info)) = tokio::time::timeout(Duration::from_secs(5), fut).await {
+                    if info["available"].as_bool() == Some(true) {
+                        notes.push(format!(
+                            "发现新版本 {}",
+                            info["latest"].as_str().unwrap_or("?")
+                        ));
+                    }
                 }
+                // 离线 / 超时静默落日志，不打扰用户
             }
-            if p.updates.plugin_auto_update && !p.updates.plugin_feed_url.trim().is_empty() {
-                let r = check_kind(&st, "plugins").await;
-                if r.added + r.updated > 0 {
-                    notes.push(format!("插件 +{} / 更新 {}", r.added, r.updated));
+
+            if (want_skill || want_plugin) && last.elapsed() >= interval {
+                last = Instant::now();
+                if want_skill && !p.updates.skill_feed_url.trim().is_empty() {
+                    let r = check_kind(&st, "skills").await;
+                    if r.added + r.updated > 0 {
+                        notes.push(format!("技能 +{} / 更新 {}", r.added, r.updated));
+                    }
+                }
+                if want_plugin && !p.updates.plugin_feed_url.trim().is_empty() {
+                    let r = check_kind(&st, "plugins").await;
+                    if r.added + r.updated > 0 {
+                        notes.push(format!("插件 +{} / 更新 {}", r.added, r.updated));
+                    }
                 }
             }
             if !notes.is_empty() {

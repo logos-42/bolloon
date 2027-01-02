@@ -4,7 +4,8 @@
 //! * `system`：沿用环境变量（ureq `try_proxy_from_env(true)`）
 //! * `manual`：使用偏好里的 http/https 代理 URL
 //!
-//! 单一真源 = `preferences::network`。只影响本模块与接入的 HTTP 出站，
+//! 单一真源 = `bolloon_config::net_proxy::ProxyPolicy`（读 `preferences::network`）。
+//! 已下沉到共享 crate，供 LLM / ASR / 验证 / 钱包 / 链上 / 更新器 / 网络工具共用；
 //! 不篡改进程全局环境变量（避免影响并行会话与子进程）。
 
 use std::time::{Duration, Instant};
@@ -17,48 +18,36 @@ use crate::server::AppState;
 
 const PROBE_URL: &str = "https://bolloon.cn/";
 
+fn policy_of(p: &NetworkPrefs) -> bolloon_config::net_proxy::ProxyPolicy {
+    bolloon_config::net_proxy::ProxyPolicy::new(&p.proxy_mode, &p.proxy_url)
+}
+
 /// 当前模式下实际会走哪个代理（纯函数，便于前端展示与单测）
 pub fn effective_proxy(p: &NetworkPrefs) -> Option<String> {
-    match p.proxy_mode.as_str() {
-        "direct" => None,
-        "manual" => Some(p.proxy_url.trim().to_string()).filter(|s| !s.is_empty()),
-        _ => system_env_proxy(),
-    }
+    policy_of(p).effective_url()
 }
 
 pub fn system_env_proxy() -> Option<String> {
-    for k in [
-        "ALL_PROXY",
-        "all_proxy",
-        "HTTPS_PROXY",
-        "https_proxy",
-        "HTTP_PROXY",
-        "http_proxy",
-    ] {
-        if let Ok(v) = std::env::var(k) {
-            if !v.trim().is_empty() {
-                return Some(v);
-            }
-        }
-    }
-    None
+    bolloon_config::net_proxy::system_env_proxy()
 }
 
 /// 按偏好构造 ureq Agent（直连模式禁用环境代理探测）
 pub fn agent_for(p: &NetworkPrefs) -> Result<ureq::Agent, String> {
-    let mut b = ureq::AgentBuilder::new()
-        .timeout(Duration::from_millis(p.connect_timeout_ms.clamp(1_000, 60_000) as u64));
-    match p.proxy_mode.as_str() {
-        "direct" => b = b.try_proxy_from_env(false),
-        "system" => b = b.try_proxy_from_env(true),
-        "manual" => {
-            let proxy = ureq::Proxy::new(p.proxy_url.trim())
-                .map_err(|e| format!("代理地址无效: {e}"))?;
-            b = b.proxy(proxy);
-        }
-        _ => return Err(format!("未知代理模式: {}", p.proxy_mode)),
-    }
-    Ok(b.build())
+    let timeout = Duration::from_millis(p.connect_timeout_ms.clamp(1_000, 60_000) as u64);
+    policy_of(p).ureq_agent(timeout)
+}
+
+/// 按偏好构造 reqwest Client（站内出站统一入口）
+pub fn reqwest_client(p: &NetworkPrefs, total_timeout: Duration) -> Result<reqwest::Client, String> {
+    let connect = Duration::from_millis(p.connect_timeout_ms.clamp(1_000, 60_000) as u64);
+    policy_of(p).reqwest_client(connect, total_timeout)
+}
+
+/// 从偏好文件读当前策略构造 reqwest Client（异步端点便捷入口）
+pub fn reqwest_client_from_file(total_timeout: Duration) -> Result<reqwest::Client, String> {
+    let policy = bolloon_config::net_proxy::from_preferences_file();
+    let connect = bolloon_config::net_proxy::connect_timeout_from_preferences_file();
+    policy.reqwest_client(connect, total_timeout)
 }
 
 /// 全局便捷出站（供自动更新等模块使用）

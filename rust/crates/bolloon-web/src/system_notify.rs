@@ -21,6 +21,44 @@ use crate::preferences::{self, Preferences, SystemPrefs};
 use crate::server::AppState;
 
 const CMD_TIMEOUT: Duration = Duration::from_secs(8);
+const POPUP_QUEUE_FILE: &str = "popup-queue.jsonl";
+
+fn popup_queue_path() -> PathBuf {
+    crate::server::data_dir().join(POPUP_QUEUE_FILE)
+}
+
+/// 后端事件触发的桌面弹窗进队列，前端打开桌面弹窗时轮询消费。
+fn enqueue_popup(req: &EmitRequest) {
+    let line = serde_json::json!({
+        "title": req.title,
+        "body": req.body,
+        "level": req.level,
+        "at_ms": chrono::Utc::now().timestamp_millis(),
+    })
+    .to_string();
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(popup_queue_path())
+    {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+/// GET /api/system/notify/popup — 取出并清空待展示的后端弹窗事件
+pub async fn popup_pull(State(_st): State<AppState>) -> Json<serde_json::Value> {
+    let path = popup_queue_path();
+    let items: Vec<serde_json::Value> = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    if !items.is_empty() {
+        // 消费后再清空；并发写可能丢一条新事件，可接受（往前端浮层最终一致）
+        let _ = std::fs::write(&path, "");
+    }
+    Json(serde_json::json!({ "ok": true, "items": items }))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -222,12 +260,20 @@ pub async fn emit(
     State(_st): State<AppState>,
     Json(req): Json<EmitRequest>,
 ) -> Json<serde_json::Value> {
+    Json(emit_sync(&req))
+}
+
+/// 同步发射核心：HTTP 端点与后端事件（如 Quota/Auth 错误）共用，避免重复逻辑。
+pub fn emit_sync(req: &EmitRequest) -> serde_json::Value {
     let p = preferences::load();
     let level = parse_level(&req.level);
     let allowed = req.force || level_allows(&p.system, level);
     let mut sound = "skipped".to_string();
     let mut notification = "skipped".to_string();
     let popup = allowed && p.system.desktop_popup;
+    if popup {
+        enqueue_popup(req);
+    }
 
     if allowed && (req.mode == "all" || req.mode == "sound") && p.system.sound_enabled {
         sound = match play_sound(&p.system.sound_name) {
@@ -241,7 +287,7 @@ pub async fn emit(
             Err(e) => format!("fallback: {e}"),
         };
     }
-    Json(serde_json::json!({
+    serde_json::json!({
         "ok": true,
         "allowed": allowed,
         "sound": sound,
@@ -250,7 +296,7 @@ pub async fn emit(
         "title": req.title,
         "body": req.body,
         "level": req.level,
-    }))
+    })
 }
 
 /// GET /api/system/notify/config — 平台能力探测 + 当前偏好

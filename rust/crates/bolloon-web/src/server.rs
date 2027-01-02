@@ -651,6 +651,7 @@ pub fn app(state: AppState) -> Router {
             post(crate::system_notify::emit),
         )
         .route("/api/system/notify/test", post(crate::system_notify::test))
+        .route("/api/system/notify/popup", get(crate::system_notify::popup_pull))
         // 更新与网络：技能/插件自动更新 + 代理直连
         .route("/api/updates/status", get(crate::auto_update::status))
         .route("/api/updates/check", post(crate::auto_update::check))
@@ -670,7 +671,6 @@ pub fn app(state: AppState) -> Router {
         .route("/api/data/download", get(crate::browser_data::download))
         .route("/api/data/import", post(crate::browser_data::import))
         .route("/api/data/migrate", post(crate::browser_data::migrate))
-        .route("/api/open-url", post(crate::browser_data::open_url_endpoint))
         .route("/api/chat", post(crate::native::chat))
         // 眼镜端语音: POST 原始 WAV → 本机 whisper 转文本
         .route("/api/asr", post(crate::asr::asr))

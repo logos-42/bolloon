@@ -14,6 +14,7 @@ pub mod event;
 pub mod evidence;
 pub mod manager;
 pub mod metrics;
+pub mod net_proxy;
 pub mod optimizer;
 pub mod policy;
 pub mod schema;

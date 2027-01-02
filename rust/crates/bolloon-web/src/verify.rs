@@ -115,7 +115,10 @@ pub async fn face_confirm(
             "error": "未配置人脸核验服务 BOLLOON_FACE_VERIFY_URL；采集回执不能当作人脸确认"
         })),
     };
-    let client = reqwest::Client::new();
+    let client = match crate::net_proxy::reqwest_client_from_file(std::time::Duration::from_secs(30)) {
+        Ok(c) => c,
+        Err(e) => return Json(serde_json::json!({ "ok": false, "verified": false, "error": format!("出站代理策略无效: {e}") })),
+    };
     let resp = match client
         .post(&url)
         .json(&serde_json::json!({

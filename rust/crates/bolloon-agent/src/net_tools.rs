@@ -15,7 +15,8 @@ use async_trait::async_trait;
 use bolloon_harness::{EffectKind, ToolCall, ToolDef, ToolExecutor, ToolResult};
 
 fn req_agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
+    let policy = bolloon_config::net_proxy::from_preferences_file();
+    let mut b = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(Duration::from_secs(30))
         // 默认 UA 为空串, 不少站点直接 403 ⇒ 看起来「工具没调用成功」
@@ -23,8 +24,17 @@ fn req_agent() -> ureq::Agent {
             "Bolloon/",
             env!("CARGO_PKG_VERSION"),
             " (+https://github.com/logos-42/bolloon)"
-        ))
-        .build()
+        ));
+    b = match policy.mode.as_str() {
+        "direct" => b.try_proxy_from_env(false),
+        "system" => b.try_proxy_from_env(true),
+        "manual" => match ureq::Proxy::new(policy.url.trim()) {
+            Ok(proxy) => b.proxy(proxy),
+            Err(_) => b.try_proxy_from_env(true),
+        },
+        _ => b.try_proxy_from_env(true),
+    };
+    b.build()
 }
 
 /// 取 URL; 拒绝明显非 http(s) 的 scheme（file:// 等不应经网络工具）,

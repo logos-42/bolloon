@@ -227,11 +227,29 @@ pub struct LlmRuntime {
 
 impl LlmRuntime {
     pub fn new(providers: Vec<ProviderConfig>, max_concurrency: usize) -> Self {
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(300))
-            .build()
-            .expect("reqwest client 构造失败");
+        Self::with_proxy(
+            providers,
+            max_concurrency,
+            &bolloon_config::net_proxy::from_preferences_file(),
+        )
+    }
+
+    /// 按统一出站代理策略构造（direct 真绕过环境代理 / system / manual）
+    pub fn with_proxy(
+        providers: Vec<ProviderConfig>,
+        max_concurrency: usize,
+        proxy: &bolloon_config::net_proxy::ProxyPolicy,
+    ) -> Self {
+        let client = proxy
+            .reqwest_client(Duration::from_secs(15), Duration::from_secs(300))
+            .unwrap_or_else(|e| {
+                tracing::warn!("LLM 代理策略无效，回退 system: {e}");
+                reqwest::Client::builder()
+                    .connect_timeout(Duration::from_secs(15))
+                    .timeout(Duration::from_secs(300))
+                    .build()
+                    .expect("reqwest client 构造失败")
+            });
         Self {
             client,
             providers: providers

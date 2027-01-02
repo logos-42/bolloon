@@ -747,14 +747,17 @@ pub async fn bootstrap_native(State(st): State<AppState>) -> Json<serde_json::Va
     Json(payload)
 }
 
-fn native_update_info(st: &AppState) -> serde_json::Value {
+pub(crate) fn native_update_info(st: &AppState) -> serde_json::Value {
     struct Src;
     impl bolloon_agent::updater::UpdateSource for Src {
         fn latest_version(&self) -> Result<String, String> {
             // 走镜像链读我们自己的 latest.json (Tauri 清单格式, 带 version 字段):
             // 不用 GitHub API —— 它有限流且国内常不可达。
+            let agent = crate::net_proxy::agent_for(&crate::preferences::load().network)
+                .map_err(|e| format!("出站代理策略无效: {e}"))?;
             fetch_first("latest.json", |url| {
-                let body: serde_json::Value = ureq::get(url)
+                let body: serde_json::Value = agent
+                    .get(url)
                     .timeout(std::time::Duration::from_secs(5))
                     .set("User-Agent", "bolloon-updater")
                     .call()

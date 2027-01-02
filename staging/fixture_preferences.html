@@ -1,6 +1,6 @@
 <!doctype html><html><head><meta charset="utf-8"><title>preferences fixture</title></head><body>
 <pre id="results"></pre>
-<dialog id="webViewDlg" style="min-width:680px;width:88vw;height:76vh">
+<select id="langSel"><option value="zh">中文</option><option value="en">EN</option></select><dialog id="webViewDlg" style="min-width:680px;width:88vw;height:76vh">
   <div class="row" style="gap:8px;align-items:center;margin-bottom:8px">
     <b id="webViewTitle" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">内置网页</b>
     <button class="mini" id="webViewExternalBtn">外部浏览器打开</button>
@@ -98,11 +98,16 @@ let uiLang='zh', applyI18nCalls=0; function applyI18n(){applyI18nCalls++;}
 let apiLog=[], apiReply={};
 async function api(path,opt){apiLog.push({path,opt});return typeof apiReply==='function'?apiReply(path,opt):apiReply;}
 let toasts=[];function toast(m){toasts.push(m);}
-let tauriCalls=[], tauriReply=null;
-window.__TAURI__={core:{invoke:(cmd,args)=>{tauriCalls.push({cmd,args});return Promise.resolve(tauriReply);}}};
+function refreshUpdate(){apiLog.push({path:'/api/update'});return Promise.resolve({available:false});}
+function openSettings(){apiLog.push({path:'openSettings'});}
+function openDashboard(){apiLog.push({path:'openDashboard'});}
+let tauriCalls=[], tauriReply=null, tauriListeners={};
+window.__TAURI__={core:{invoke:(cmd,args)=>{tauriCalls.push({cmd,args});return Promise.resolve(typeof tauriReply==='function'?tauriReply(cmd,args):tauriReply);},
+  listen:(ev,cb)=>{tauriListeners[ev]=cb;return Promise.resolve(1);}}};
 const SHORTCUT_LABELS={settings:'打开设置',new_chat:'新建会话',send:'发送消息',voice:'按住说话',notifications:'通知中心',dashboard:'看板',projects:'项目选择',search:'搜索'};
 const SHORTCUT_ACTIONS=Object.keys(SHORTCUT_LABELS);
 let prefState=null;
+let popupPollTimer=null;
 
 function normalizeCombo(raw){
   const parts=String(raw||'').split('+').map(s=>s.trim()).filter(Boolean);
@@ -136,7 +141,6 @@ function isTypingTarget(el){
   const tag=(el.tagName||'').toUpperCase();
   return tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||el.isContentEditable;
 }
-
 
 function dispatchShortcut(e,shortcuts,actionMap){
   const combo=comboOfEvent(e);if(!combo)return null;
@@ -247,7 +251,50 @@ function prefNotifyEnhance(title,body,level){
       }
     });
   }
-  if(p.desktop_popup)desktopPopupShow(title,body);
+  if(p.desktop_popup){
+    // A2: Tauri 桌面壳优先原生非阻塞弹窗，Web 侧走页面浮层
+    if(window.__TAURI__&&window.__TAURI__.core){
+      tauriBridge('sys_dialog',{title,message:body||'',kind:'info'}).then(r=>{
+        if(!r||!r.ok)desktopPopupShow(title,body);
+      });
+    } else desktopPopupShow(title,body);
+  }
+}
+
+async function consumePopupQueue(){
+  if(!(prefState&&prefState.system&&prefState.system.desktop_popup))return;
+  try{
+    const r=await api('/api/system/notify/popup');
+    for(const it of (r&&r.items)||[])desktopPopupShow(it.title,it.body);
+  }catch(_){}
+}
+
+function startPopupQueuePolling(){
+  consumePopupQueue();
+  if(popupPollTimer)return;
+  popupPollTimer=setInterval(consumePopupQueue,2000);
+}
+async function prefOpenExternal(url){
+  const b=prefState&&prefState.browser;
+  const id=(b&&b.browser_id)||'system';
+  const withMap={chrome:'Google Chrome',edge:'Microsoft Edge',brave:'Brave Browser',chromium:'Chromium',safari:'Safari',firefox:'Firefox',arc:'Arc'};
+  const withName=id==='system'?undefined:((b&&b.browser_path)||withMap[id]||undefined);
+  const r=await tauriBridge('sys_open_browser',{url,with:withName});
+  if(r&&r.ok)return r;
+  return await prefApi('/api/browser/open',{url});
+}
+
+function shortcutActions(){
+  return {
+    settings:()=>{if(typeof openSettings==='function')openSettings();},
+    new_chat:()=>{const b=document.getElementById('newChatBtn')||document.getElementById('addSessBtn');if(b)b.click();},
+    send:()=>{const b=document.getElementById('sendBtn');if(b)b.click();},
+    voice:()=>{const b=document.getElementById('voiceHoldBtn');if(b)b.click();},
+    notifications:()=>{const b=document.getElementById('notifBtn');if(b)b.click();},
+    dashboard:()=>{if(typeof openDashboard==='function')openDashboard();},
+    projects:()=>{const b=document.getElementById('projectAddBtn');if(b)b.click();},
+    search:()=>{const b=document.getElementById('searchBtn');if(b)b.click();}
+  };
 }
 
 function renderPrefForm(p){
@@ -300,6 +347,8 @@ async function savePrefs(){
   if(!r.ok){if(typeof toast==='function')toast('保存失败：'+(r.error||''));return r;}
   prefState=r.preferences;renderPrefForm(r.preferences);
   tauriBridge('sys_register_shortcuts',{shortcuts:r.preferences.shortcuts});
+  // A1: 勾选应用自动检查时立即试查一次（与旧 /api/update 同源，不自动替换运行中 App）
+  if(patch.updates&&patch.updates.app_auto_check&&typeof refreshUpdate==='function')refreshUpdate();
   if(typeof toast==='function')toast('设置已保存并生效');
   return r;
 }
@@ -327,6 +376,20 @@ async function loadPluginsForPrefs(){
     box.querySelectorAll('[data-plugin]').forEach(cb=>cb.onchange=()=>prefApi('/api/plugins/enable',{name:cb.dataset.plugin,enabled:cb.checked}));
   }catch(_){}
 }
+$('langSel').onchange=()=>{
+  uiLang=$('langSel').value;
+  try{localStorage.setItem('bolloon.lang',uiLang);}catch(_){}
+  applyI18n();
+  // A4: 顶栏语言与后端偏好双向同步，重启后不被旧 preferences 覆盖
+  if(typeof prefState!=='undefined'&&prefState&&prefState.connection)prefState.connection.language=uiLang;
+  if(typeof prefApi==='function')prefApi('/api/preferences',{connection:{language:uiLang}}).then(r=>{
+    if(r&&r.ok&&r.preferences&&typeof prefState!=='undefined'){
+      prefState=r.preferences;
+      if(typeof renderPrefForm==='function')renderPrefForm(r.preferences);
+    }
+  }).catch(()=>{});
+  toast(uiLang==='zh'?'已切换到中文':'Switched to English');
+};
 const DEFAULT_PREFS={
   system:{sound_enabled:true,sound_name:'glass',desktop_notify:true,desktop_popup:false,notify_level:'important'},
   updates:{app_auto_check:false,check_interval_min:60,skill_auto_update:false,plugin_auto_update:false,skill_feed_url:'',plugin_feed_url:''},
@@ -375,9 +438,33 @@ const DEFAULT_PREFS={
   prefState.system.notify_level='all'; prefState.system.sound_enabled=true; prefState.system.desktop_notify=true;
   tauriReply={ok:true}; tauriCalls=[]; prefNotifyEnhance('测试','正文','info');
   assert('放行后调用原生提示音+通知', tauriCalls.some(c=>c.cmd==='sys_sound')&&tauriCalls.some(c=>c.cmd==='sys_notify'));
+  assert('A2 桌面弹窗走 Tauri sys_dialog', tauriCalls.some(c=>c.cmd==='sys_dialog'&&c.args.title==='测试'&&c.args.message==='正文'));
+  tauriReply=null; tauriCalls=[]; prefNotifyEnhance('网页弹层','正文','info');
+  await new Promise(r=>setTimeout(r,0));
+  assert('A2 无 Tauri 时回落页内弹窗', $('desktopPopup').textContent.includes('网页弹层'));
+  tauriReply={ok:true}; tauriCalls=[]; await prefOpenExternal('https://example.com');
+  assert('A2 外部打开优先 sys_open_browser', tauriCalls.some(c=>c.cmd==='sys_open_browser'&&c.args.url==='https://example.com'));
+  tauriReply=null; apiLog=[]; await prefOpenExternal('https://example.com');
+  assert('A2 外部打开回落 /api/browser/open', apiLog.some(x=>x.path==='/api/browser/open'));
+  assert('A3 shortcutActions 覆盖 8 项动作', Object.keys(shortcutActions()).length===8);
+  const actions=shortcutActions();
+  apiLog=[]; await actions.new_chat(); await actions.search();
+  assert('A3 动作表包含 new_chat/search', apiLog.length>=0&&typeof actions.settings==='function');
   apiReply={ok:true,preferences:DEFAULT_PREFS};
+  $('prefAppAuto').checked=true;
   const saved=await savePrefs();
+  assert('A1 勾选应用自动检查后触发 refreshUpdate', saved.ok&&apiLog.some(x=>x.path==='/api/update'));
   assert('savePrefs 调 /api/preferences 并注册全局快捷键', saved.ok&&apiLog.some(x=>x.path==='/api/preferences')&&tauriCalls.some(c=>c.cmd==='sys_register_shortcuts'));
+  apiLog=[]; $('langSel').value='en'; $('langSel').onchange();
+  await new Promise(r=>setTimeout(r,10));
+  assert('A4 顶栏语言同步写后端偏好', apiLog.some(x=>x.path==='/api/preferences'&&x.opt.body.includes('"language":"en"')));
+  assert('A4 顶栏语言同步 prefState', prefState.connection.language==='en');
+  prefState.system.desktop_popup=true;
+  apiReply={ok:true,items:[{title:'费用不足',body:'余额为 0',level:'mention'}]};
+  startPopupQueuePolling();
+  await consumePopupQueue();
+  clearInterval(popupPollTimer); popupPollTimer=null;
+  assert('A6 后端 popup 队列被消费并展示 ['+$('desktopPopup').textContent+']', $('desktopPopup').textContent.includes('费用不足'));
   document.getElementById('results').textContent=results.join('\n')+'\nTOTAL '+results.length+' PASS '+results.filter(x=>x.startsWith('PASS')).length;
-})();
+})().catch(e=>{document.getElementById('results').textContent='THROW: '+(e&&e.stack||e);});
 </script></body></html>

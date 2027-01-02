@@ -1818,7 +1818,7 @@ const sendQueues=new Map(); // sid -> [{text,images}]：busy 时排队，空闲�
 const PRIVATE_INPUT=/-----BEGIN[\s\S]*?PRIVATE KEY-----|\bsk-[A-Za-z0-9_-]{16,}\b|\bgh[pousr]_[A-Za-z0-9]{20,}\b|\bAKIA[0-9A-Z]{16}\b|api[_-]?key\s*[:=]\s*\S{8,}/i;
 const privacyBlocked=(text)=>PRIVATE_INPUT.test(text||'');
 const isBusy=(id)=>{const sid=id||(state&&state.active_session_id);return !!(sid&&busySessions.has(sid));};
-function setBusy(id,on){if(!id)return;if(on)busySessions.add(id);else{busySessions.delete(id);flushQueue(id);}renderSendState();if(typeof renderTopLive==='function')renderTopLive();if(!on&&typeof pushNotif==='function'){const s=(state.sessions||[]).find(x=>x.id===id);pushNotif('✅','任务完成',(s&&s.title)||'新对话',s&&s.agent_id?{aid:s.agent_id,sid:id}:null);}}
+function setBusy(id,on){if(!id)return;if(on)busySessions.add(id);else{busySessions.delete(id);flushQueue(id);}renderSendState();if(typeof renderTopLive==='function')renderTopLive();if(!on&&typeof pushNotif==='function'){const s=(state.sessions||[]).find(x=>x.id===id);pushNotif('✅','任务完成',(s&&s.title)||'新对话',s&&s.agent_id?{aid:s.agent_id,sid:id}:null,'important');}}
 const queueLen=(id)=>{const sid=id||(state&&state.active_session_id);const q=sid&&sendQueues.get(sid);return q?q.length:0;};
 let _qseq=0;
 const qid=()=>'q'+(++_qseq)+'-'+Date.now().toString(36);
@@ -2670,7 +2670,7 @@ async function loadAwareness(){
    收集同伴动态新增 (感知 SSE 刷新时 diff) + 会话跑完事件; 铃铛带未读徽标, 点击弹面板, 条目可跳转。 ── */
 const notifItems=[], notifSeen=new Set(); let notifUnread=0, notifIntro=false;
 function agoOf(ts){const d=Date.now()-ts;if(d<60e3)return'刚刚';if(d<3600e3)return Math.floor(d/60e3)+' 分钟前';return Math.floor(d/36e5)+' 小时前';}
-function pushNotif(icon,title,body,data){
+function pushNotif(icon,title,body,data,level){
   notifItems.unshift({ts:Date.now(),icon,title,body:body||'',data:data||null});
   if(notifItems.length>50)notifItems.length=50;
   notifUnread++;renderNotifBtn();
@@ -2702,7 +2702,7 @@ function notifCheckAwareness(){
     notifSeen.add(e.ts_ms);
     const ic=({session_reply:'💬',group_turn:'👥',group_terminate:'🏁',tool:'🔧',reach_out:'🌐'})[e.kind]||'🔔';
     pushNotif(ic,e.agent_name||e.agent_id,String(e.summary||'').slice(0,60),
-      e.session_id?{aid:e.agent_id,sid:e.session_id}:null);
+      e.session_id?{aid:e.agent_id,sid:e.session_id}:null,'info');
   });
 }
 
@@ -4501,6 +4501,14 @@ $('langSel').onchange=()=>{
   uiLang=$('langSel').value;
   try{localStorage.setItem('bolloon.lang',uiLang);}catch(_){}
   applyI18n();
+  // A4: 顶栏语言与后端偏好双向同步，重启后不被旧 preferences 覆盖
+  if(typeof prefState!=='undefined'&&prefState&&prefState.connection)prefState.connection.language=uiLang;
+  if(typeof prefApi==='function')prefApi('/api/preferences',{connection:{language:uiLang}}).then(r=>{
+    if(r&&r.ok&&r.preferences&&typeof prefState!=='undefined'){
+      prefState=r.preferences;
+      if(typeof renderPrefForm==='function')renderPrefForm(r.preferences);
+    }
+  }).catch(()=>{});
   toast(uiLang==='zh'?'已切换到中文':'Switched to English');
 };
 $('settingsBtn').onclick=(e)=>{e.stopPropagation();openSettings();};
@@ -7293,7 +7301,36 @@ function prefNotifyEnhance(title,body,level){
       }
     });
   }
-  if(p.desktop_popup)desktopPopupShow(title,body);
+  if(p.desktop_popup){
+    // A2: Tauri 桌面壳优先原生非阻塞弹窗，Web 侧走页面浮层
+    if(window.__TAURI__&&window.__TAURI__.core){
+      tauriBridge('sys_dialog',{title,message:body||'',kind:'info'}).then(r=>{
+        if(!r||!r.ok)desktopPopupShow(title,body);
+      });
+    } else desktopPopupShow(title,body);
+  }
+}
+async function consumePopupQueue(){
+  if(!(prefState&&prefState.system&&prefState.system.desktop_popup))return;
+  try{
+    const r=await api('/api/system/notify/popup');
+    for(const it of (r&&r.items)||[])desktopPopupShow(it.title,it.body);
+  }catch(_){}
+}
+let popupPollTimer=null;
+function startPopupQueuePolling(){
+  consumePopupQueue();
+  if(popupPollTimer)return;
+  popupPollTimer=setInterval(consumePopupQueue,2000);
+}
+async function prefOpenExternal(url){
+  const b=prefState&&prefState.browser;
+  const id=(b&&b.browser_id)||'system';
+  const withMap={chrome:'Google Chrome',edge:'Microsoft Edge',brave:'Brave Browser',chromium:'Chromium',safari:'Safari',firefox:'Firefox',arc:'Arc'};
+  const withName=id==='system'?undefined:((b&&b.browser_path)||withMap[id]||undefined);
+  const r=await tauriBridge('sys_open_browser',{url,with:withName});
+  if(r&&r.ok)return r;
+  return await prefApi('/api/browser/open',{url});
 }
 function renderPrefForm(p){
   if(!p)return;
@@ -7344,6 +7381,8 @@ async function savePrefs(){
   if(!r.ok){if(typeof toast==='function')toast('保存失败：'+(r.error||''));return r;}
   prefState=r.preferences;renderPrefForm(r.preferences);
   tauriBridge('sys_register_shortcuts',{shortcuts:r.preferences.shortcuts});
+  // A1: 勾选应用自动检查时立即试查一次（与旧 /api/update 同源，不自动替换运行中 App）
+  if(patch.updates&&patch.updates.app_auto_check&&typeof refreshUpdate==='function')refreshUpdate();
   if(typeof toast==='function')toast('设置已保存并生效');
   return r;
 }
@@ -7406,7 +7445,7 @@ function bindPrefGroups(){
   };
   if(g('prefOpenUrlBtn'))g('prefOpenUrlBtn').onclick=async()=>{
     const url=g('prefOpenUrl').value.trim();if(!url)return;
-    const r=await prefApi('/api/browser/open',{url});
+    const r=await prefOpenExternal(url);
     if(!r.ok&&typeof toast==='function')toast(r.error||'打开失败');
   };
   if(g('prefBuiltinOpenBtn'))g('prefBuiltinOpenBtn').onclick=()=>{
@@ -7416,7 +7455,7 @@ function bindPrefGroups(){
     if(d&&f){f.src=url;g('webViewTitle').textContent=url;d.showModal();}
   };
   if(g('webViewExternalBtn'))g('webViewExternalBtn').onclick=()=>{
-    const u=g('webViewFrame')?.src;if(u)prefApi('/api/browser/open',{url:u});
+    const u=g('webViewFrame')?.src;if(u)prefOpenExternal(u);
   };
   if(g('prefExtScanBtn'))g('prefExtScanBtn').onclick=async()=>{
     const r=await api('/api/browser/extensions');const box=g('prefExtList');
@@ -7451,27 +7490,29 @@ function bindPrefGroups(){
     if(r.ok){prefState=r.preferences;renderPrefForm(r.preferences);tauriBridge('sys_register_shortcuts',{shortcuts:r.preferences.shortcuts});}
   };
 }
+function shortcutActions(){
+  return {
+    settings:()=>{if(typeof openSettings==='function')openSettings();},
+    new_chat:()=>{const b=document.getElementById('newChatBtn')||document.getElementById('addSessBtn');if(b)b.click();},
+    send:()=>{const b=document.getElementById('sendBtn');if(b)b.click();},
+    voice:()=>{const b=document.getElementById('voiceHoldBtn');if(b)b.click();},
+    notifications:()=>{const b=document.getElementById('notifBtn');if(b)b.click();},
+    dashboard:()=>{if(typeof openDashboard==='function')openDashboard();},
+    projects:()=>{const b=document.getElementById('projectAddBtn');if(b)b.click();},
+    search:()=>{const b=document.getElementById('searchBtn');if(b)b.click();}
+  };
+}
 function bindGlobalShortcuts(){
+  const actions=shortcutActions();
   document.addEventListener('keydown',e=>{
     if(!prefState||!prefState.shortcuts)return;
-    const actions={
-      settings:()=>{if(typeof openSettings==='function')openSettings();},
-      new_chat:()=>{const b=document.getElementById('newChatBtn')||document.getElementById('addSessBtn');if(b)b.click();},
-      send:()=>{const b=document.getElementById('sendBtn');if(b)b.click();},
-      voice:()=>{const b=document.getElementById('voiceHoldBtn');if(b)b.click();},
-      notifications:()=>{const b=document.getElementById('notifBtn');if(b)b.click();},
-      dashboard:()=>{if(typeof openDashboard==='function')openDashboard();},
-      projects:()=>{const b=document.getElementById('projectAddBtn');if(b)b.click();},
-      search:()=>{const b=document.getElementById('searchBtn');if(b)b.click();}
-    };
     dispatchShortcut(e,prefState.shortcuts,actions);
   });
   if(window.__TAURI__&&window.__TAURI__.core&&window.__TAURI__.core.listen){
+    // A3: Tauri 未聚焦时 8 项全局快捷键全部复用同一张动作表
     window.__TAURI__.core.listen('shortcut',ev=>{
       const a=ev&&ev.payload&&ev.payload.action;
-      if(a==='settings'&&typeof openSettings==='function')openSettings();
-      else if(a==='notifications'){const b=document.getElementById('notifBtn');if(b)b.click();}
-      else if(a==='dashboard'&&typeof openDashboard==='function')openDashboard();
+      if(a&&typeof actions[a]==='function')actions[a]();
     });
   }
 }
@@ -7484,6 +7525,7 @@ if(_origPushNotif){
 }
 bindPrefGroups();
 bindGlobalShortcuts();
+startPopupQueuePolling();
 loadPrefs();
 loadRemoteConnections();
 loadBrowsers();

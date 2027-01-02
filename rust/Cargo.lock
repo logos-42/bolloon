@@ -909,6 +909,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "ureq",
  "uuid",
 ]
 
@@ -987,6 +988,7 @@ name = "bolloon-llm"
 version = "0.7.14"
 dependencies = [
  "async-trait",
+ "bolloon-config",
  "chrono",
  "futures",
  "hex",

@@ -134,6 +134,24 @@ pub fn notify_llm_error(task: &str, session: &str, agent: &str, provider: &str, 
             "provider": provider, "model": model, "class": class_label(cls),
         }),
     );
+    // A6: Quota / Auth 类严重错误同步进系统通知（mention 级，受偏好分级与开关约束）
+    if matches!(cls, LlmErrClass::Quota | LlmErrClass::Auth) {
+        let e: String = err.chars().take(160).collect();
+        let req = crate::system_notify::EmitRequest {
+            level: "mention".into(),
+            title: title.to_string(),
+            body: format!("{provider}/{model}: {e}"),
+            mode: "all".into(),
+            force: false,
+        };
+        if let Ok(h) = tokio::runtime::Handle::try_current() {
+            h.spawn_blocking(move || {
+                let _ = crate::system_notify::emit_sync(&req);
+            });
+        } else {
+            let _ = crate::system_notify::emit_sync(&req);
+        }
+    }
 }
 
 #[cfg(test)]

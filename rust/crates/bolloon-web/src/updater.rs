@@ -56,8 +56,11 @@ pub fn bundle_of(exe: &Path) -> Option<PathBuf> {
 
 /// 下载 `url` 到 `dest`; 返回字节数
 pub fn download(url: &str, dest: &Path) -> Result<u64, String> {
-    let resp = ureq::get(url)
-        .timeout(std::time::Duration::from_secs(300))
+    let agent = bolloon_config::net_proxy::from_preferences_file()
+        .ureq_agent(std::time::Duration::from_secs(300))
+        .map_err(|e| format!("出站代理策略无效: {e}"))?;
+    let resp = agent
+        .get(url)
         .set("User-Agent", "bolloon-updater")
         .call()
         .map_err(|e| format!("下载失败: {e}"))?;

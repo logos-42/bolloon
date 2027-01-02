@@ -55,9 +55,10 @@ pub(crate) fn rpc_call(
         "jsonrpc": "2.0", "id": 1, "method": method, "params": params
     })
     .to_string();
-    let resp = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(6))
-        .build()
+    let agent = bolloon_config::net_proxy::from_preferences_file()
+        .ureq_agent(std::time::Duration::from_secs(6))
+        .map_err(|e| format!("{method}: 出站代理策略无效: {e}"))?;
+    let resp = agent
         .post(url)
         .set("Content-Type", "application/json")
         .send_string(&body)

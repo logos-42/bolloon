@@ -47,7 +47,14 @@ pub(crate) async fn remote_asr(audio: &[u8]) -> Option<Json<serde_json::Value>> 
     body.extend_from_slice(audio);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
 
-    let client = reqwest::Client::new();
+    let client = match crate::net_proxy::reqwest_client_from_file(Duration::from_secs(60)) {
+        Ok(c) => c,
+        Err(e) => {
+            return Some(Json(serde_json::json!({
+                "ok": false, "text": "", "error": format!("出站代理策略无效: {e}")
+            })))
+        }
+    };
     let resp = client
         .post(&url)
         .header("Authorization", format!("Bearer {key}"))
